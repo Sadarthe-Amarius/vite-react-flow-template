@@ -461,56 +461,76 @@ export default function App() {
     return node;
   });
   const edges = useMemo(() => items.filter(i => i.parent && positions[i.id] && positions[i.parent]).map(i => ({
-    id: 'e-' + i.id, source: i.parent, target: i.id, type: 'smoothstep', style: { stroke: '#8ba5d2', strokeWidth: 2 } })), [items, positions]);
+    id: 'e-' + i.id, source: i.parent, target: i.id, type: 'smoothstep', pathOptions: { borderRadius: 12 }, style: { stroke: 'rgba(55,53,47,.28)', strokeWidth: 1.5 } })), [items, positions]);
 
   return <div className={'app' + (active ? ' active' : '') + (moving ? ' moving' : '')}>
     <style>{`
-      *{box-sizing:border-box} html,body,#root{width:100%;height:100%;margin:0} body{font-family:system-ui,sans-serif}
-      .app{height:100vh;height:100dvh;display:flex;flex-direction:column;background:#f4f7fd;user-select:none;-webkit-user-select:none}
-      .share{padding:8px;background:#fff;border-top:1px solid #dae1f0;display:flex;gap:6px;flex-wrap:wrap;align-items:flex-start}
-      .share .sharehint{width:100%;font-size:11.5px;color:#6d7b97}
-      .share textarea{flex:1;min-width:0;height:80px;font:11px/1.3 monospace;border:1px solid #d1daea;border-radius:8px;padding:6px;user-select:text;-webkit-user-select:text}
-      .share button{border:1px solid #d1daea;border-radius:8px;padding:5px 9px;background:#fff;cursor:pointer;font-size:12px;color:#223456}
+      *{box-sizing:border-box} html,body,#root{width:100%;height:100%;margin:0}
+      body{font-family:ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;-webkit-font-smoothing:antialiased}
+      /* Notion-like palette: warm ink, soft grey lines, blue selection */
+      .app{--ink:#37352f;--ink2:rgba(55,53,47,.65);--ink3:rgba(55,53,47,.4);--line:rgba(55,53,47,.16);--soft:rgba(55,53,47,.09);--hover:rgba(55,53,47,.08);--blue:#2383e2;--gray:#f7f6f3;
+        height:100vh;height:100dvh;display:flex;flex-direction:column;background:#fff;color:var(--ink);user-select:none;-webkit-user-select:none}
       .canvas{flex:1;min-height:0;position:relative}
       .react-flow__node{outline:none!important}
-      /* Zoom controls: one soft rounded pill like the Notion toolbar, same colours as the bottom bar, hidden until the mouse is over it */
-      .app .react-flow__controls{display:flex;flex-direction:row;gap:2px;padding:3px;background:#fff;border:1px solid #d1daea;border-radius:10px;box-shadow:0 2px 10px #20345a1a;margin:0 0 12px 12px;opacity:0;transition:opacity .15s ease}
+      .react-flow__attribution{background:transparent!important;font-size:9px;opacity:.45}
+
+      /* Bottom bar */
+      .bar{padding:6px 8px;background:#fff;border-top:1px solid var(--soft);display:flex;flex-wrap:nowrap;gap:4px;align-items:center;overflow:hidden}
+      .app.active .bar{box-shadow:inset 0 2px 0 rgba(35,131,226,.55)}
+      .bar button{height:26px;border:1px solid var(--line);border-radius:8px;padding:0 10px;background:#fff;cursor:pointer;font-family:inherit;font-size:12.5px;font-weight:500;color:var(--ink);white-space:nowrap;flex:none;transition:background .1s}
+      .bar button:hover:not(:disabled){background:var(--hover)}
+      .bar button:disabled{opacity:.35;cursor:default}
+      .bar .hint{font-size:12.5px;color:#d9730d;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;flex:1}
+
+      /* Page numbers */
+      .tabs{display:flex;gap:3px;flex:1;min-width:0;overflow-x:auto;scrollbar-width:none;padding:1px 2px}
+      .tabs::-webkit-scrollbar{display:none}
+      .bar .tab{min-width:26px;padding:0 8px;border-color:transparent;background:transparent;color:var(--ink2);display:flex;align-items:center;justify-content:center;font-variant-numeric:tabular-nums}
+      .bar .tab.on{background:var(--hover);color:var(--ink);font-weight:600}
+      .tab .tx{margin-left:5px;opacity:.5;font-size:13px;line-height:1}
+      .tab .tx:hover{opacity:1;color:#eb5757}
+      .bar .tabadd{width:26px;padding:0;font-size:15px;color:var(--ink2);border-color:transparent;background:transparent}
+      .tabinput{width:64px;height:26px;flex:none;border:1px solid var(--blue);box-shadow:0 0 0 2px rgba(35,131,226,.2);border-radius:8px;padding:0 8px;font-family:inherit;font-size:12.5px;outline:none;color:var(--ink)}
+
+      /* Help and copy fallback */
+      .help{position:absolute;left:8px;right:8px;top:8px;z-index:20;background:#fff;border-radius:10px;padding:10px 12px;font-size:12.5px;line-height:1.85;color:var(--ink);box-shadow:rgba(15,15,15,.05) 0 0 0 1px,rgba(15,15,15,.1) 0 3px 6px,rgba(15,15,15,.2) 0 9px 24px}
+      .help b{display:inline-block;min-width:100px;font-weight:600;color:var(--ink2)}
+      .help .dbg{margin-top:6px;padding-top:6px;border-top:1px solid var(--soft);font-size:11px;color:var(--ink3);line-height:1.4}
+      .share{padding:8px;background:#fff;border-top:1px solid var(--soft);display:flex;gap:6px;flex-wrap:wrap;align-items:flex-start}
+      .share .sharehint{width:100%;font-size:11.5px;color:var(--ink3)}
+      .share textarea{flex:1;min-width:0;height:80px;font:11px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--ink);background:var(--gray);border:1px solid var(--line);border-radius:8px;padding:6px 8px;outline:none;user-select:text;-webkit-user-select:text}
+      .share button{height:26px;border:1px solid var(--line);border-radius:8px;padding:0 10px;background:#fff;cursor:pointer;font-family:inherit;font-size:12.5px;font-weight:500;color:var(--ink)}
+      .share button:hover{background:var(--hover)}
+
+      /* Boxes */
+      .branch{width:240px;min-height:44px;background:#fff;border:1px solid var(--line);border-radius:10px;padding:10px 12px 11px;position:relative;box-shadow:0 1px 2px rgba(15,15,15,.05);transition:border-color .12s,box-shadow .12s}
+      .branch:hover{border-color:rgba(55,53,47,.3)}
+      .branch.root{background:var(--gray)}
+      .branch.selected{border-color:var(--blue);box-shadow:0 0 0 1px var(--blue),0 1px 2px rgba(15,15,15,.05)}
+      .branch.dim{opacity:.35}
+      .moving .branch:not(.dim):hover{border-color:#d9730d;box-shadow:0 0 0 1px #d9730d;cursor:pointer}
+      .branch textarea{display:block;width:100%;border:0;padding:0;margin:0;resize:none;overflow:hidden;background:transparent;text-align:left;outline:none;color:var(--ink);caret-color:var(--ink);font:500 15px/1.45 ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;word-break:break-word;user-select:text;-webkit-user-select:text;cursor:text}
+      .branch.root textarea{font-weight:600}
+      .branch textarea::placeholder{color:var(--ink3)}
+      .branch textarea::selection{background:rgba(35,131,226,.25)}
+      .plus{position:absolute;right:-10px;bottom:-11px;width:22px;height:22px;border-radius:7px;border:1px solid var(--line);background:#fff;color:var(--ink2);cursor:pointer;font-size:15px;line-height:1;padding:0;display:flex;align-items:center;justify-content:center;opacity:.55;box-shadow:0 1px 2px rgba(15,15,15,.08);transition:opacity .12s,background .1s}
+      .branch:hover .plus,.branch.selected .plus{opacity:1}
+      .plus:hover{background:var(--hover);color:var(--ink)}
+      .tools{position:absolute;right:8px;top:-16px;display:flex;gap:2px;z-index:5;background:#fff;border:1px solid var(--line);border-radius:8px;padding:2px;box-shadow:rgba(15,15,15,.1) 0 2px 6px}
+      .tools button{height:20px;padding:0 7px;border-radius:6px;border:0;background:transparent;color:var(--ink);cursor:pointer;font-family:inherit;font-size:11.5px;font-weight:500;line-height:1;white-space:nowrap}
+      .tools button:hover{background:var(--hover)}
+      .tools .del{width:20px;padding:0;color:#eb5757}
+      .tools .del:hover{background:rgba(235,87,87,.12)}
+
+      /* Zoom controls: same pill as the Notion toolbar, hidden until the mouse is over it */
+      .app .react-flow__controls{display:flex;flex-direction:row;gap:2px;padding:2px;background:#fff;border:1px solid var(--line);border-radius:8px;box-shadow:rgba(15,15,15,.1) 0 2px 6px;margin:0 0 12px 12px;opacity:0;transition:opacity .15s ease}
       .app .react-flow__controls::before{content:'';position:absolute;inset:-12px} /* bigger invisible hover zone so it is easy to find */
       .app .react-flow__controls:hover,.app .react-flow__controls:focus-within{opacity:1}
       @media (hover:none){.app .react-flow__controls{opacity:1}} /* touch screens have no hover */
-      .app .react-flow__controls-button{width:28px;height:26px;border:0;border-radius:7px;background:transparent;color:#223456;padding:0;display:flex;align-items:center;justify-content:center;cursor:pointer}
-      .app .react-flow__controls-button:hover{background:#eef2fb}
+      .app .react-flow__controls-button{width:28px;height:24px;border:0;border-radius:6px;background:transparent;color:var(--ink2);padding:0;display:flex;align-items:center;justify-content:center;cursor:pointer}
+      .app .react-flow__controls-button:hover{background:var(--hover);color:var(--ink)}
       .app .react-flow__controls-button:disabled{opacity:.35;cursor:default;background:transparent}
       .app .react-flow__controls-button svg{width:12px;height:12px;max-width:12px;max-height:12px;fill:currentColor}
-      .bar{padding:5px 7px;background:#fff;border-top:2px solid #dae1f0;display:flex;flex-wrap:nowrap;gap:5px;align-items:center;overflow:hidden}
-      .app.active .bar{border-top-color:#5683eb}
-      .bar button{border:1px solid #d1daea;border-radius:8px;padding:5px 9px;background:#fff;cursor:pointer;font-size:12px;color:#223456;white-space:nowrap;flex:none}
-      .bar button:disabled{opacity:.4;cursor:default}
-      .bar .hint{font-size:12px;color:#8a5a12;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;flex:1}
-      .tabs{display:flex;gap:4px;flex:1;min-width:0;overflow-x:auto;scrollbar-width:none;padding:1px}
-      .tabs::-webkit-scrollbar{display:none}
-      .bar .tab{padding:5px 10px;border-radius:14px;border-color:#d1daea;background:#f4f7fd}
-      .bar .tab.on{background:#223456;border-color:#223456;color:#fff}
-      .tab .tx{margin-left:6px;opacity:.7;font-size:13px}
-      .tab .tx:hover{opacity:1}
-      .bar .tabadd{padding:5px 9px;border-radius:14px;font-size:14px;line-height:1}
-      .tabinput{width:70px;flex:none;border:1px solid #5683eb;border-radius:14px;padding:4px 9px;font-size:12px;outline:none;color:#223456}
-      .help{position:absolute;left:8px;right:8px;top:8px;z-index:20;background:#fff;border:1px solid #cfd8ec;border-radius:12px;padding:10px 12px;font-size:12.5px;line-height:1.7;color:#223456;box-shadow:0 8px 24px #20345a26}
-      .help b{display:inline-block;min-width:92px;color:#2860d4}
-      .help .dbg{margin-top:6px;padding-top:6px;border-top:1px solid #e3e9f6;font-size:11px;color:#6d7b97;line-height:1.4}
-      .branch{width:240px;min-height:44px;background:#fff;border:2px solid #d3dded;border-radius:12px;padding:9px 12px 10px;position:relative;box-shadow:0 3px 12px #20345a12}
-      .branch.root{background:#edf3ff}.branch.selected{border-color:#5683eb}
-      .branch.dim{opacity:.35}
-      .moving .branch:not(.dim):hover{border-color:#e08a2b;cursor:pointer}
-      .branch textarea{display:block;width:100%;border:0;padding:0;margin:0;resize:none;overflow:hidden;background:transparent;text-align:left;outline:none;color:#223456;font:600 15px/1.35 system-ui;word-break:break-word;user-select:text;-webkit-user-select:text;cursor:text}
-      .branch.root textarea{font-size:16px;font-weight:700}
-      .plus{position:absolute;right:-9px;bottom:-11px;width:24px;height:24px;border-radius:50%;border:1px solid #a6bceb;background:white;color:#2860d4;cursor:pointer;font-size:17px;line-height:1;padding:0}
-      .plus:hover{background:#326bdf;color:white}
-      .tools{position:absolute;right:8px;top:-14px;display:flex;gap:4px;z-index:5}
-      .tools button{height:22px;padding:0 8px;border-radius:11px;border:1px solid #c5d2ee;background:#fff;color:#2860d4;cursor:pointer;font-size:11px;line-height:1;white-space:nowrap}
-      .tools button:hover{background:#326bdf;color:#fff;border-color:#326bdf}
-      .tools .del{width:22px;padding:0;color:#c04040;border-color:#e3b5b5}
-      .tools .del:hover{background:#d64545;color:#fff;border-color:#d64545}
     `}</style>
     <div className="canvas" onScrollCapture={stopScroll}>
       <ReactFlow key={current} nodes={nodes} edges={edges} nodeTypes={TYPES}
@@ -519,7 +539,7 @@ export default function App() {
         nodesDraggable={false} nodesConnectable={false} disableKeyboardA11y deleteKeyCode={null}
         panOnScroll={active} preventScrolling={active} panOnScrollSpeed={1} zoomOnScroll={false}
         zoomOnDoubleClick={false} panOnDrag>
-        <Background gap={22} size={1} color="#d3deee" /><Controls showInteractive={false} orientation="horizontal" />
+        <Background gap={24} size={1.3} color="#e6e5e1" /><Controls showInteractive={false} orientation="horizontal" />
       </ReactFlow>
       {help && <div className="help" onClick={() => setHelp(false)}>
         <div><b>Tab / Shift+Tab</b>next / previous box</div>
