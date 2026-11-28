@@ -473,6 +473,15 @@ export default function App() {
       .share button{border:1px solid #d1daea;border-radius:8px;padding:5px 9px;background:#fff;cursor:pointer;font-size:12px;color:#223456}
       .canvas{flex:1;min-height:0;position:relative}
       .react-flow__node{outline:none!important}
+      /* Zoom controls: one soft rounded pill like the Notion toolbar, same colours as the bottom bar, hidden until the mouse is over it */
+      .app .react-flow__controls{display:flex;flex-direction:row;gap:2px;padding:3px;background:#fff;border:1px solid #d1daea;border-radius:10px;box-shadow:0 2px 10px #20345a1a;margin:0 0 12px 12px;opacity:0;transition:opacity .15s ease}
+      .app .react-flow__controls::before{content:'';position:absolute;inset:-12px} /* bigger invisible hover zone so it is easy to find */
+      .app .react-flow__controls:hover,.app .react-flow__controls:focus-within{opacity:1}
+      @media (hover:none){.app .react-flow__controls{opacity:1}} /* touch screens have no hover */
+      .app .react-flow__controls-button{width:28px;height:26px;border:0;border-radius:7px;background:transparent;color:#223456;padding:0;display:flex;align-items:center;justify-content:center;cursor:pointer}
+      .app .react-flow__controls-button:hover{background:#eef2fb}
+      .app .react-flow__controls-button:disabled{opacity:.35;cursor:default;background:transparent}
+      .app .react-flow__controls-button svg{width:12px;height:12px;max-width:12px;max-height:12px;fill:currentColor}
       .bar{padding:5px 7px;background:#fff;border-top:2px solid #dae1f0;display:flex;flex-wrap:nowrap;gap:5px;align-items:center;overflow:hidden}
       .app.active .bar{border-top-color:#5683eb}
       .bar button{border:1px solid #d1daea;border-radius:8px;padding:5px 9px;background:#fff;cursor:pointer;font-size:12px;color:#223456;white-space:nowrap;flex:none}
@@ -510,7 +519,7 @@ export default function App() {
         nodesDraggable={false} nodesConnectable={false} disableKeyboardA11y deleteKeyCode={null}
         panOnScroll={active} preventScrolling={active} panOnScrollSpeed={1} zoomOnScroll={false}
         zoomOnDoubleClick={false} panOnDrag>
-        <Background gap={22} size={1} color="#d3deee" /><Controls showInteractive={false} />
+        <Background gap={22} size={1} color="#d3deee" /><Controls showInteractive={false} orientation="horizontal" />
       </ReactFlow>
       {help && <div className="help" onClick={() => setHelp(false)}>
         <div><b>Tab / Shift+Tab</b>next / previous box</div>
