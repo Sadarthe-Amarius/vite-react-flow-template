@@ -196,6 +196,14 @@ export default function App() {
   const [active, setActive] = useState(() => typeof document !== 'undefined' && document.hasFocus());
   const rf = useRef(null);
   const intent = useRef(0); // last moment a loss of focus was wanted (click, Tab, Esc)
+  const tabsRef = useRef(null);
+  useEffect(() => { // scroll the page row (without touching anything else) so the active page and its cross are visible
+    const c = tabsRef.current, el = c && c.querySelector('.tab.on');
+    if (!c || !el) return;
+    const l = el.offsetLeft, r = l + el.offsetWidth;
+    if (l < c.scrollLeft) c.scrollLeft = Math.max(0, l - 4);
+    else if (r > c.scrollLeft + c.clientWidth) c.scrollLeft = r - c.clientWidth + 4;
+  }, [current, pages.length]);
 
   useEffect(() => {
     const on = () => setActive(true);
@@ -225,10 +233,10 @@ export default function App() {
     const wrap = document.querySelector('.canvas');
     if (!el || !wrap) return;
     const a = el.getBoundingClientRect(), b = wrap.getBoundingClientRect();
-    const m = 16;
+    const m = 16, mt = 56; // mt: extra room at the top for the toolbar Notion shows over the embed
     let dx = 0, dy = 0;
     if (a.bottom > b.bottom - m) dy = (b.bottom - m) - a.bottom;
-    if (a.top + dy < b.top + m) dy = (b.top + m) - a.top;
+    if (a.top + dy < b.top + mt) dy = (b.top + mt) - a.top;
     if (!typingMode) { // while typing the view only follows vertically, never sideways
       if (a.right > b.right - m) dx = (b.right - m) - a.right;
       if (a.left + dx < b.left + m) dx = (b.left + m) - a.left;
@@ -472,25 +480,26 @@ export default function App() {
         height:100vh;height:100dvh;display:flex;flex-direction:column;background:#fff;color:var(--ink);user-select:none;-webkit-user-select:none}
       .canvas{flex:1;min-height:0;position:relative}
       .react-flow__node{outline:none!important}
-      .react-flow__attribution{background:transparent!important;font-size:9px;opacity:.45}
 
       /* Bottom bar */
-      .bar{padding:6px 8px;background:#fff;border-top:1px solid var(--soft);display:flex;flex-wrap:nowrap;gap:4px;align-items:center;overflow:hidden}
+      .bar{padding:6px 12px 20px;background:#fff;border-top:1px solid var(--soft);display:flex;flex-direction:column;align-items:stretch;gap:4px;overflow:hidden}
+      .bar .row{display:flex;flex-wrap:nowrap;gap:4px;align-items:center;min-width:0}
+      .bar .grow{flex:1;min-width:0}
       .app.active .bar{box-shadow:inset 0 2px 0 rgba(35,131,226,.55)}
-      .bar button{height:26px;border:1px solid var(--line);border-radius:8px;padding:0 10px;background:#fff;cursor:pointer;font-family:inherit;font-size:12.5px;font-weight:500;color:var(--ink);white-space:nowrap;flex:none;transition:background .1s}
-      .bar button:hover:not(:disabled){background:var(--hover)}
+      .bar button{height:22px;border:1px solid rgba(55,53,47,.12);border-radius:7px;padding:0 8px;background:#fff;cursor:pointer;font-family:inherit;font-size:11.5px;font-weight:500;color:var(--ink2);white-space:nowrap;flex:none;transition:background .1s,color .1s}
+      .bar button:hover:not(:disabled){background:var(--hover);color:rgba(55,53,47,.85)}
       .bar button:disabled{opacity:.35;cursor:default}
-      .bar .hint{font-size:12.5px;color:#d9730d;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;flex:1}
+      .bar .hint{font-size:11.5px;color:#d9730d;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;flex:1}
 
       /* Page numbers */
-      .tabs{display:flex;gap:3px;flex:1;min-width:0;overflow-x:auto;scrollbar-width:none;padding:1px 2px}
+      .tabs{position:relative;display:flex;gap:3px;flex:1;min-width:0;overflow-x:auto;scrollbar-width:none;padding:1px 2px}
       .tabs::-webkit-scrollbar{display:none}
-      .bar .tab{min-width:26px;padding:0 8px;border-color:transparent;background:transparent;color:var(--ink2);display:flex;align-items:center;justify-content:center;font-variant-numeric:tabular-nums}
-      .bar .tab.on{background:var(--hover);color:var(--ink);font-weight:600}
-      .tab .tx{margin-left:5px;opacity:.5;font-size:13px;line-height:1}
-      .tab .tx:hover{opacity:1;color:#eb5757}
-      .bar .tabadd{width:26px;padding:0;font-size:15px;color:var(--ink2);border-color:transparent;background:transparent}
-      .tabinput{width:64px;height:26px;flex:none;border:1px solid var(--blue);box-shadow:0 0 0 2px rgba(35,131,226,.2);border-radius:8px;padding:0 8px;font-family:inherit;font-size:12.5px;outline:none;color:var(--ink)}
+      .bar .tab{min-width:22px;padding:0 7px;border-color:transparent;background:transparent;color:rgba(55,53,47,.5);display:flex;align-items:center;justify-content:center;font-variant-numeric:tabular-nums}
+      .bar .tab.on{background:var(--hover);color:rgba(55,53,47,.8);font-weight:500}
+      .tab .tx{margin-left:5px;width:14px;height:14px;border-radius:4px;display:inline-flex;align-items:center;justify-content:center;opacity:.6;font-size:13px;line-height:1}
+      .tab .tx:hover{opacity:1;color:#eb5757;background:rgba(235,87,87,.12)}
+      .bar .tabadd{width:22px;padding:0;font-size:14px;flex:none;color:var(--ink2);border-color:transparent;background:transparent}
+      .tabinput{width:60px;height:22px;flex:none;border:1px solid var(--blue);box-shadow:0 0 0 2px rgba(35,131,226,.2);border-radius:7px;padding:0 7px;font-family:inherit;font-size:11.5px;outline:none;color:var(--ink)}
 
       /* Help and copy fallback */
       .help{position:absolute;left:8px;right:8px;top:8px;z-index:20;background:#fff;border-radius:10px;padding:10px 12px;font-size:12.5px;line-height:1.85;color:var(--ink);box-shadow:rgba(15,15,15,.05) 0 0 0 1px,rgba(15,15,15,.1) 0 3px 6px,rgba(15,15,15,.2) 0 9px 24px}
@@ -499,7 +508,7 @@ export default function App() {
       .share{padding:8px;background:#fff;border-top:1px solid var(--soft);display:flex;gap:6px;flex-wrap:wrap;align-items:flex-start}
       .share .sharehint{width:100%;font-size:11.5px;color:var(--ink3)}
       .share textarea{flex:1;min-width:0;height:80px;font:11px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--ink);background:var(--gray);border:1px solid var(--line);border-radius:8px;padding:6px 8px;outline:none;user-select:text;-webkit-user-select:text}
-      .share button{height:26px;border:1px solid var(--line);border-radius:8px;padding:0 10px;background:#fff;cursor:pointer;font-family:inherit;font-size:12.5px;font-weight:500;color:var(--ink)}
+      .share button{height:22px;border:1px solid var(--line);border-radius:7px;padding:0 8px;background:#fff;cursor:pointer;font-family:inherit;font-size:11.5px;font-weight:500;color:var(--ink2)}
       .share button:hover{background:var(--hover)}
 
       /* Boxes */
@@ -517,28 +526,28 @@ export default function App() {
       .branch:hover .plus,.branch.selected .plus{opacity:1}
       .plus:hover{background:var(--hover);color:var(--ink)}
       .tools{position:absolute;right:8px;top:-16px;display:flex;gap:2px;z-index:5;background:#fff;border:1px solid var(--line);border-radius:8px;padding:2px;box-shadow:rgba(15,15,15,.1) 0 2px 6px}
-      .tools button{height:20px;padding:0 7px;border-radius:6px;border:0;background:transparent;color:var(--ink);cursor:pointer;font-family:inherit;font-size:11.5px;font-weight:500;line-height:1;white-space:nowrap}
+      .tools button{height:20px;padding:0 7px;border-radius:6px;border:0;background:transparent;color:var(--ink2);cursor:pointer;font-family:inherit;font-size:11.5px;font-weight:500;line-height:1;white-space:nowrap}
       .tools button:hover{background:var(--hover)}
-      .tools .del{width:20px;padding:0;color:#eb5757}
-      .tools .del:hover{background:rgba(235,87,87,.12)}
+      .tools .del{width:20px;padding:0;color:var(--ink2)}
+      .tools .del:hover{background:rgba(235,87,87,.12);color:#eb5757}
 
       /* Zoom controls: same pill as the Notion toolbar, hidden until the mouse is over it */
-      .app .react-flow__controls{display:flex;flex-direction:row;gap:2px;padding:2px;background:#fff;border:1px solid var(--line);border-radius:8px;box-shadow:rgba(15,15,15,.1) 0 2px 6px;margin:0 0 12px 12px;opacity:0;transition:opacity .15s ease}
-      .app .react-flow__controls::before{content:'';position:absolute;inset:-12px} /* bigger invisible hover zone so it is easy to find */
+      .app .react-flow__controls{display:flex;flex-direction:row;gap:1px;padding:2px;background:#fff;border:1px solid var(--line);border-radius:8px;box-shadow:rgba(15,15,15,.1) 0 2px 6px;margin:0 0 12px 12px;opacity:0;transition:opacity .15s ease}
+      .app .react-flow__controls::before{content:'';position:absolute;inset:-12px;z-index:-1;pointer-events:auto} /* bigger invisible hover zone so it is easy to find */
       .app .react-flow__controls:hover,.app .react-flow__controls:focus-within{opacity:1}
       @media (hover:none){.app .react-flow__controls{opacity:1}} /* touch screens have no hover */
-      .app .react-flow__controls-button{width:28px;height:24px;border:0;border-radius:6px;background:transparent;color:var(--ink2);padding:0;display:flex;align-items:center;justify-content:center;cursor:pointer}
+      .app .react-flow__controls-button{position:relative;z-index:1;width:24px;height:22px;border:0;border-radius:5px;background:transparent;color:var(--ink2);padding:0;display:flex;align-items:center;justify-content:center;cursor:pointer}
       .app .react-flow__controls-button:hover{background:var(--hover);color:var(--ink)}
       .app .react-flow__controls-button:disabled{opacity:.35;cursor:default;background:transparent}
-      .app .react-flow__controls-button svg{width:12px;height:12px;max-width:12px;max-height:12px;fill:currentColor}
+      .app .react-flow__controls-button svg{width:10px;height:10px;max-width:10px;max-height:10px;fill:currentColor}
     `}</style>
     <div className="canvas" onScrollCapture={stopScroll}>
       <ReactFlow key={current} nodes={nodes} edges={edges} nodeTypes={TYPES}
-        defaultViewport={{ x: 6, y: 6, zoom: 1 }} minZoom={0.3} maxZoom={1.6}
+        defaultViewport={{ x: 6, y: 42, zoom: 1 }} minZoom={0.3} maxZoom={1.6}
         onInit={inst => { rf.current = inst; }}
         nodesDraggable={false} nodesConnectable={false} disableKeyboardA11y deleteKeyCode={null}
         panOnScroll={active} preventScrolling={active} panOnScrollSpeed={1} zoomOnScroll={false}
-        zoomOnDoubleClick={false} panOnDrag>
+        zoomOnDoubleClick={false} panOnDrag proOptions={{ hideAttribution: true }}>
         <Background gap={24} size={1.3} color="#e6e5e1" /><Controls showInteractive={false} orientation="horizontal" />
       </ReactFlow>
       {help && <div className="help" onClick={() => setHelp(false)}>
@@ -564,29 +573,34 @@ export default function App() {
       <button onClick={() => setShareText(null)}>Close</button>
     </div>}
     <div className="bar">
-      {moving ? <>
+      {moving ? <div className="row">
         <span className="hint">Click the new parent box</span>
         <button onClick={() => reparent(moving, null)}>Main level</button>
         <button onClick={() => setMoving(null)}>Cancel</button>
-      </> : <>
-        <button title="Undo (Ctrl+Z)" disabled={!past.current.length} onClick={undo}>↶</button>
-        <button title="Redo (Ctrl+Y)" disabled={!future.current.length} onClick={redo}>↷</button>
-        <div className="tabs">
-          {pages.map((p, idx) => renaming === p.id
-            ? <input key={p.id} className="tabinput" autoFocus maxLength={14} value={draft}
-                onChange={e => setDraft(e.target.value)} onBlur={() => finishRename(p.id)}
-                onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }} />
-            : <button key={p.id} className={'tab' + (p.id === current ? ' on' : '')} title="Open page (double-click to rename)"
-                onClick={() => switchPage(p.id)} onDoubleClick={() => { setRenaming(p.id); setDraft(labelOf(p, idx)); }}>
-                {labelOf(p, idx)}
-                {p.id === current && pages.length > 1 && <span className="tx" title="Delete this page"
-                  onClick={e => { e.stopPropagation(); deletePage(p.id); }}>×</span>}
-              </button>)}
+      </div> : <>
+        <div className="row">
+          <div className="tabs" ref={tabsRef}>
+            {pages.map((p, idx) => renaming === p.id
+              ? <input key={p.id} className="tabinput" autoFocus maxLength={14} value={draft}
+                  onChange={e => setDraft(e.target.value)} onBlur={() => finishRename(p.id)}
+                  onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }} />
+              : <button key={p.id} className={'tab' + (p.id === current ? ' on' : '')} title="Open page (double-click to rename)"
+                  onClick={() => switchPage(p.id)} onDoubleClick={() => { setRenaming(p.id); setDraft(labelOf(p, idx)); }}>
+                  {labelOf(p, idx)}
+                  {p.id === current && pages.length > 1 && <span className="tx" title="Delete this page"
+                    onClick={e => { e.stopPropagation(); deletePage(p.id); }}>×</span>}
+                </button>)}
+          </div>
+          <button className="tabadd" title="New page" onClick={newPage}>+</button>
         </div>
-        <button className="tabadd" title="New page" onClick={newPage}>+</button>
-        <button title="Copy this page as a text tree (C)" onClick={share}>{copied ? 'Copied ✓' : 'Copy'}</button>
-        <button title="Clear the current page" onClick={reset}>Reset</button>
-        <button title="Keyboard shortcuts (?)" onClick={() => setHelp(h => !h)}>?</button>
+        <div className="row">
+          <button title="Undo (Ctrl+Z)" disabled={!past.current.length} onClick={undo}>↶</button>
+          <button title="Redo (Ctrl+Y)" disabled={!future.current.length} onClick={redo}>↷</button>
+          <span className="grow" />
+          <button title="Copy this page as a text tree (C)" onClick={share}>{copied ? 'Copied ✓' : 'Copy'}</button>
+          <button title="Clear the current page" onClick={reset}>Reset</button>
+          <button title="Keyboard shortcuts (?)" onClick={() => setHelp(h => !h)}>?</button>
+        </div>
       </>}
     </div>
   </div>;
