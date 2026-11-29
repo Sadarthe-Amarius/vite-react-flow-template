@@ -482,9 +482,7 @@ export default function App() {
       .react-flow__node{outline:none!important}
 
       /* Bottom bar */
-      .bar{padding:6px 12px 20px;background:#fff;border-top:1px solid var(--soft);display:flex;flex-direction:column;align-items:stretch;gap:4px;overflow:hidden}
-      .bar .row{display:flex;flex-wrap:nowrap;gap:4px;align-items:center;min-width:0}
-      .bar .grow{flex:1;min-width:0}
+      .bar{padding:6px 12px 20px;background:#fff;border-top:1px solid var(--soft);display:flex;flex-wrap:nowrap;align-items:center;gap:4px;overflow:hidden}
       .app.active .bar{box-shadow:inset 0 2px 0 rgba(35,131,226,.55)}
       .bar button{height:22px;border:1px solid rgba(55,53,47,.12);border-radius:7px;padding:0 8px;background:#fff;cursor:pointer;font-family:inherit;font-size:11.5px;font-weight:500;color:var(--ink2);white-space:nowrap;flex:none;transition:background .1s,color .1s}
       .bar button:hover:not(:disabled){background:var(--hover);color:rgba(55,53,47,.85)}
@@ -573,34 +571,29 @@ export default function App() {
       <button onClick={() => setShareText(null)}>Close</button>
     </div>}
     <div className="bar">
-      {moving ? <div className="row">
+      {moving ? <>
         <span className="hint">Click the new parent box</span>
         <button onClick={() => reparent(moving, null)}>Main level</button>
         <button onClick={() => setMoving(null)}>Cancel</button>
-      </div> : <>
-        <div className="row">
-          <div className="tabs" ref={tabsRef}>
-            {pages.map((p, idx) => renaming === p.id
-              ? <input key={p.id} className="tabinput" autoFocus maxLength={14} value={draft}
-                  onChange={e => setDraft(e.target.value)} onBlur={() => finishRename(p.id)}
-                  onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }} />
-              : <button key={p.id} className={'tab' + (p.id === current ? ' on' : '')} title="Open page (double-click to rename)"
-                  onClick={() => switchPage(p.id)} onDoubleClick={() => { setRenaming(p.id); setDraft(labelOf(p, idx)); }}>
-                  {labelOf(p, idx)}
-                  {p.id === current && pages.length > 1 && <span className="tx" title="Delete this page"
-                    onClick={e => { e.stopPropagation(); deletePage(p.id); }}>×</span>}
-                </button>)}
-          </div>
-          <button className="tabadd" title="New page" onClick={newPage}>+</button>
+      </> : <>
+        <button title="Undo (Ctrl+Z)" disabled={!past.current.length} onClick={undo}>↶</button>
+        <button title="Redo (Ctrl+Y)" disabled={!future.current.length} onClick={redo}>↷</button>
+        <div className="tabs" ref={tabsRef}>
+          {pages.map((p, idx) => renaming === p.id
+            ? <input key={p.id} className="tabinput" autoFocus maxLength={14} value={draft}
+                onChange={e => setDraft(e.target.value)} onBlur={() => finishRename(p.id)}
+                onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }} />
+            : <button key={p.id} className={'tab' + (p.id === current ? ' on' : '')} title="Open page (double-click to rename)"
+                onClick={() => switchPage(p.id)} onDoubleClick={() => { setRenaming(p.id); setDraft(labelOf(p, idx)); }}>
+                {labelOf(p, idx)}
+                {p.id === current && pages.length > 1 && <span className="tx" title="Delete this page"
+                  onClick={e => { e.stopPropagation(); deletePage(p.id); }}>×</span>}
+              </button>)}
         </div>
-        <div className="row">
-          <button title="Undo (Ctrl+Z)" disabled={!past.current.length} onClick={undo}>↶</button>
-          <button title="Redo (Ctrl+Y)" disabled={!future.current.length} onClick={redo}>↷</button>
-          <span className="grow" />
-          <button title="Copy this page as a text tree (C)" onClick={share}>{copied ? 'Copied ✓' : 'Copy'}</button>
-          <button title="Clear the current page" onClick={reset}>Reset</button>
-          <button title="Keyboard shortcuts (?)" onClick={() => setHelp(h => !h)}>?</button>
-        </div>
+        <button className="tabadd" title="New page" onClick={newPage}>+</button>
+        <button title="Copy this page as a text tree (C)" onClick={share}>{copied ? 'Copied ✓' : 'Copy'}</button>
+        <button title="Clear the current page" onClick={reset}>Reset</button>
+        <button title="Keyboard shortcuts (?)" onClick={() => setHelp(h => !h)}>?</button>
       </>}
     </div>
   </div>;
