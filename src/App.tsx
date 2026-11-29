@@ -187,6 +187,7 @@ export default function App() {
   const [heights, setHeights] = useState({});
   const [moving, setMoving] = useState(null); // box being moved
   const [help, setHelp] = useState(false);
+  const [pageMenu, setPageMenu] = useState(false); // popup with every page, opened from the page label
   const [dbg, setDbg] = useState('none so far');
   const [shareText, setShareText] = useState(null); // shown only if the clipboard is blocked
   const [copied, setCopied] = useState(false);
@@ -196,14 +197,6 @@ export default function App() {
   const [active, setActive] = useState(() => typeof document !== 'undefined' && document.hasFocus());
   const rf = useRef(null);
   const intent = useRef(0); // last moment a loss of focus was wanted (click, Tab, Esc)
-  const tabsRef = useRef(null);
-  useEffect(() => { // scroll the page row (without touching anything else) so the active page and its cross are visible
-    const c = tabsRef.current, el = c && c.querySelector('.tab.on');
-    if (!c || !el) return;
-    const l = el.offsetLeft, r = l + el.offsetWidth;
-    if (l < c.scrollLeft) c.scrollLeft = Math.max(0, l - 4);
-    else if (r > c.scrollLeft + c.clientWidth) c.scrollLeft = r - c.clientWidth + 4;
-  }, [current, pages.length]);
 
   useEffect(() => {
     const on = () => setActive(true);
@@ -347,6 +340,13 @@ export default function App() {
     resetView();
     setStore(s => ({ ...s, current: id }));
   };
+  const stepPage = d => { const i = pages.findIndex(p => p.id === current); switchPage(pages[(i + d + pages.length) % pages.length].id); };
+  useEffect(() => {
+    if (!pageMenu) return;
+    const h = e => { if (!(e.target && e.target.closest && e.target.closest('.pagemenu, .pagelabel'))) setPageMenu(false); };
+    window.addEventListener('pointerdown', h, true);
+    return () => window.removeEventListener('pointerdown', h, true);
+  }, [pageMenu]);
   const newPage = () => {
     commit(); resetView();
     const id = crypto.randomUUID();
@@ -414,6 +414,7 @@ export default function App() {
     if (e.altKey) return;
     if (k === 'Escape') {
       if (moving) setMoving(null);
+      else if (pageMenu) setPageMenu(false);
       else if (typingNow) { intent.current = Date.now(); t.blur(); }
       else if (help) setHelp(false);
       return;
@@ -477,12 +478,12 @@ export default function App() {
       body{font-family:ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;-webkit-font-smoothing:antialiased}
       /* Notion-like palette: warm ink, soft grey lines, blue selection */
       .app{--ink:#37352f;--ink2:rgba(55,53,47,.65);--ink3:rgba(55,53,47,.4);--line:rgba(55,53,47,.16);--soft:rgba(55,53,47,.09);--hover:rgba(55,53,47,.08);--blue:#2383e2;--gray:#f7f6f3;
-        height:100vh;height:100dvh;display:flex;flex-direction:column;background:#fff;color:var(--ink);user-select:none;-webkit-user-select:none}
+        position:relative;height:100vh;height:100dvh;display:flex;flex-direction:column;background:#fff;color:var(--ink);user-select:none;-webkit-user-select:none}
       .canvas{flex:1;min-height:0;position:relative}
       .react-flow__node{outline:none!important}
 
       /* Bottom bar */
-      .bar{padding:6px 12px 20px;background:#fff;border-top:1px solid var(--soft);display:flex;flex-wrap:nowrap;align-items:center;gap:4px;overflow:hidden}
+      .bar{padding:4px 12px 12px;background:#fff;border-top:1px solid var(--soft);display:flex;flex-wrap:nowrap;align-items:center;gap:4px;overflow:hidden}
       .app.active .bar{box-shadow:inset 0 2px 0 rgba(35,131,226,.55)}
       .bar button{height:22px;border:1px solid rgba(55,53,47,.12);border-radius:7px;padding:0 8px;background:#fff;cursor:pointer;font-family:inherit;font-size:11.5px;font-weight:500;color:var(--ink2);white-space:nowrap;flex:none;transition:background .1s,color .1s}
       .bar button:hover:not(:disabled){background:var(--hover);color:rgba(55,53,47,.85)}
@@ -490,12 +491,20 @@ export default function App() {
       .bar .hint{font-size:11.5px;color:#d9730d;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;flex:1}
 
       /* Page numbers */
-      .tabs{position:relative;display:flex;gap:3px;flex:1;min-width:0;overflow-x:auto;scrollbar-width:none;padding:1px 2px}
-      .tabs::-webkit-scrollbar{display:none}
-      .bar .tab{min-width:22px;padding:0 7px;border-color:transparent;background:transparent;color:rgba(55,53,47,.5);display:flex;align-items:center;justify-content:center;font-variant-numeric:tabular-nums}
-      .bar .tab.on{background:var(--hover);color:rgba(55,53,47,.8);font-weight:500}
       .tab .tx{margin-left:5px;width:14px;height:14px;border-radius:4px;display:inline-flex;align-items:center;justify-content:center;opacity:.6;font-size:13px;line-height:1}
       .tab .tx:hover{opacity:1;color:#eb5757;background:rgba(235,87,87,.12)}
+      /* Compact page switcher: ‹ 3/5 › + , the full list opens in a small popup only when asked */
+      .bar .pager{display:flex;align-items:center;gap:1px;flex:none}
+      .bar .pager button{border-color:transparent;background:transparent}
+      .bar .arrow{width:20px;padding:0;font-size:13px}
+      .bar .pagelabel{min-width:30px;padding:0 6px;font-variant-numeric:tabular-nums;color:rgba(55,53,47,.8)}
+      .bar .pagelabel .of{opacity:.45;margin-left:1px}
+      .bar .pagelabel.open{background:var(--hover)}
+      .bar .spacer{flex:1;min-width:0}
+      .pagemenu{position:absolute;left:8px;bottom:44px;max-width:calc(100% - 16px);z-index:30;display:flex;flex-wrap:wrap;gap:3px;padding:5px;background:#fff;border-radius:10px;box-shadow:rgba(15,15,15,.05) 0 0 0 1px,rgba(15,15,15,.1) 0 3px 6px,rgba(15,15,15,.2) 0 9px 24px}
+      .pagemenu .tab{height:22px;min-width:24px;padding:0 8px;border:0;border-radius:6px;background:transparent;color:rgba(55,53,47,.55);font-family:inherit;font-size:11.5px;font-weight:500;cursor:pointer;display:flex;align-items:center;justify-content:center;font-variant-numeric:tabular-nums}
+      .pagemenu .tab:hover{background:var(--hover)}
+      .pagemenu .tab.on{background:var(--hover);color:rgba(55,53,47,.85)}
       .bar .tabadd{width:22px;padding:0;font-size:14px;flex:none;color:var(--ink2);border-color:transparent;background:transparent}
       .tabinput{width:60px;height:22px;flex:none;border:1px solid var(--blue);box-shadow:0 0 0 2px rgba(35,131,226,.2);border-radius:7px;padding:0 7px;font-family:inherit;font-size:11.5px;outline:none;color:var(--ink)}
 
@@ -530,7 +539,7 @@ export default function App() {
       .tools .del:hover{background:rgba(235,87,87,.12);color:#eb5757}
 
       /* Zoom controls: same pill as the Notion toolbar, hidden until the mouse is over it */
-      .app .react-flow__controls{display:flex;flex-direction:row;gap:1px;padding:2px;background:#fff;border:1px solid var(--line);border-radius:8px;box-shadow:rgba(15,15,15,.1) 0 2px 6px;margin:0 0 12px 12px;opacity:0;transition:opacity .15s ease}
+      .app .react-flow__controls{display:flex;flex-direction:row;gap:1px;padding:2px;background:#fff;border:1px solid var(--line);border-radius:8px;box-shadow:rgba(15,15,15,.1) 0 2px 6px;margin:0 0 6px 12px;opacity:0;transition:opacity .15s ease}
       .app .react-flow__controls::before{content:'';position:absolute;inset:-12px;z-index:-1;pointer-events:auto} /* bigger invisible hover zone so it is easy to find */
       .app .react-flow__controls:hover,.app .react-flow__controls:focus-within{opacity:1}
       @media (hover:none){.app .react-flow__controls{opacity:1}} /* touch screens have no hover */
@@ -570,6 +579,18 @@ export default function App() {
       <textarea readOnly value={shareText} onFocus={e => e.target.select()} />
       <button onClick={() => setShareText(null)}>Close</button>
     </div>}
+    {pageMenu && !moving && <div className="pagemenu">
+      {pages.map((p, idx) => renaming === p.id
+        ? <input key={p.id} className="tabinput" autoFocus maxLength={14} value={draft}
+            onChange={e => setDraft(e.target.value)} onBlur={() => finishRename(p.id)}
+            onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }} />
+        : <button key={p.id} className={'tab' + (p.id === current ? ' on' : '')} title="Open page (double-click to rename)"
+            onClick={() => { switchPage(p.id); setPageMenu(false); }} onDoubleClick={() => { setRenaming(p.id); setDraft(labelOf(p, idx)); }}>
+            {labelOf(p, idx)}
+            {p.id === current && pages.length > 1 && <span className="tx" title="Delete this page"
+              onClick={e => { e.stopPropagation(); deletePage(p.id); }}>×</span>}
+          </button>)}
+    </div>}
     <div className="bar">
       {moving ? <>
         <span className="hint">Click the new parent box</span>
@@ -578,19 +599,15 @@ export default function App() {
       </> : <>
         <button title="Undo (Ctrl+Z)" disabled={!past.current.length} onClick={undo}>↶</button>
         <button title="Redo (Ctrl+Y)" disabled={!future.current.length} onClick={redo}>↷</button>
-        <div className="tabs" ref={tabsRef}>
-          {pages.map((p, idx) => renaming === p.id
-            ? <input key={p.id} className="tabinput" autoFocus maxLength={14} value={draft}
-                onChange={e => setDraft(e.target.value)} onBlur={() => finishRename(p.id)}
-                onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }} />
-            : <button key={p.id} className={'tab' + (p.id === current ? ' on' : '')} title="Open page (double-click to rename)"
-                onClick={() => switchPage(p.id)} onDoubleClick={() => { setRenaming(p.id); setDraft(labelOf(p, idx)); }}>
-                {labelOf(p, idx)}
-                {p.id === current && pages.length > 1 && <span className="tx" title="Delete this page"
-                  onClick={e => { e.stopPropagation(); deletePage(p.id); }}>×</span>}
-              </button>)}
+        <div className="pager">
+          {pages.length > 1 && <button className="arrow" title="Previous page ([)" onClick={() => stepPage(-1)}>‹</button>}
+          <button className={'pagelabel' + (pageMenu ? ' open' : '')} title="All pages" onClick={() => setPageMenu(o => !o)}>
+            {labelOf(page, pages.findIndex(p => p.id === current))}{pages.length > 1 && <span className="of">/{pages.length}</span>}
+          </button>
+          {pages.length > 1 && <button className="arrow" title="Next page (])" onClick={() => stepPage(1)}>›</button>}
+          <button className="tabadd" title="New page" onClick={newPage}>+</button>
         </div>
-        <button className="tabadd" title="New page" onClick={newPage}>+</button>
+        <span className="spacer" />
         <button title="Copy this page as a text tree (C)" onClick={share}>{copied ? 'Copied ✓' : 'Copy'}</button>
         <button title="Clear the current page" onClick={reset}>Reset</button>
         <button title="Keyboard shortcuts (?)" onClick={() => setHelp(h => !h)}>?</button>
