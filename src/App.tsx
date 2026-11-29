@@ -53,15 +53,24 @@ function Branch({ id, data }) {
   const area = useRef(null);
   const caret = useRef(null);
   const guard = useRef(0);
-  // The box grows while typing (no inner scrolling) and any shift added by the browser is reset
+  const focusedRef = useRef(false);
+  const [focused, setFocused] = useState(false);
+  const [clipped, setClipped] = useState(false);
+  // The box grows while typing (no inner scrolling) and any shift added by the browser is reset.
+  // Fold mode: a long box shows only its first 3 lines until you click into it (while you write, you always see everything)
   const fit = () => {
     const a = area.current;
     if (!a) return;
     a.style.height = 'auto';
-    a.style.height = a.scrollHeight + 'px';
+    const full = a.scrollHeight;
+    const lh = parseFloat(getComputedStyle(a).lineHeight) || 21;
+    const max = Math.round(lh * 3);
+    const folded = !!data.fold && !focusedRef.current && full > max + 2;
+    a.style.height = (folded ? max : full) + 'px';
+    setClipped(folded);
     for (let p = a; p; p = p.parentElement) { if (p.scrollTop) p.scrollTop = 0; if (p.scrollLeft) p.scrollLeft = 0; }
   };
-  useLayoutEffect(() => { fit(); }, [data.text]);
+  useLayoutEffect(() => { fit(); }, [data.text, data.fold, focused]);
   // Focus guard: for a moment after each keystroke, if the text cursor disappears without the user clicking
   // somewhere else, it is put back at the same place (frame by frame, so it also works if the box is briefly hidden)
   const watch = () => {
@@ -105,13 +114,17 @@ function Branch({ id, data }) {
   const cls = 'branch' + (data.top ? ' root' : '') + (data.selected ? ' selected' : '') + (data.dim ? ' dim' : '');
   return <div ref={box} className={cls} onClick={() => data.pick(id)}>
     <Handle type="target" position={Position.Left} style={{ opacity: 0, top: 24 }} />
-    <textarea ref={area} className="nodrag nopan" value={data.text} rows={1} spellCheck={false} aria-label="Branch text"
-      onChange={e => { fit(); caret.current = [e.target.selectionStart, e.target.selectionEnd]; watch(); data.rename(id, e.target.value); }}
-      onSelect={e => { caret.current = [e.target.selectionStart, e.target.selectionEnd]; }}
-      onFocus={() => data.select(id)}
-      onBlur={() => data.endEdit()}
-      placeholder="Write your idea..." />
+    <div className={'txt' + (clipped ? ' clipped' : '')}>
+      <textarea ref={area} className="nodrag nopan" value={data.text} rows={1} spellCheck={false} aria-label="Branch text"
+        onChange={e => { fit(); caret.current = [e.target.selectionStart, e.target.selectionEnd]; watch(); data.rename(id, e.target.value); }}
+        onSelect={e => { caret.current = [e.target.selectionStart, e.target.selectionEnd]; }}
+        onFocus={() => { focusedRef.current = true; setFocused(true); data.select(id); }}
+        onBlur={() => { focusedRef.current = false; setFocused(false); data.endEdit(); }}
+        placeholder="Write your idea..." />
+    </div>
     {data.selected && !data.moving && <div className="tools nodrag nopan">
+      <button className="sq" title="Move up among its siblings (Shift+↑)" disabled={!data.canUp} onClick={e => { e.stopPropagation(); data.reorder(id, -1); }}>↑</button>
+      <button className="sq" title="Move down among its siblings (Shift+↓)" disabled={!data.canDown} onClick={e => { e.stopPropagation(); data.reorder(id, 1); }}>↓</button>
       {id !== 'root' && <button title="Change the parent of this branch (M)" onClick={e => { e.stopPropagation(); data.startMove(id); }}>Move</button>}
       <button title="Add a box at the same level (S)" onClick={e => { e.stopPropagation(); data.addSibling(id); }}>+ Sibling</button>
       {id !== 'root' && <button className="del" title="Delete branch (Del)" onClick={e => { e.stopPropagation(); data.remove(id); }}>✕</button>}
@@ -188,6 +201,7 @@ export default function App() {
   const [moving, setMoving] = useState(null); // box being moved
   const [help, setHelp] = useState(false);
   const [pageMenu, setPageMenu] = useState(false); // popup with every page, opened from the page label
+  const [fold, setFold] = useState(() => { try { return localStorage.getItem('branchlab-fold') === '1'; } catch { return false; } }); // long boxes show only their first lines
   const [dbg, setDbg] = useState('none so far');
   const [shareText, setShareText] = useState(null); // shown only if the clipboard is blocked
   const [copied, setCopied] = useState(false);
@@ -329,6 +343,27 @@ export default function App() {
     setTimeout(() => keepVisible(id), 140);
   };
   const startMove = id => { if (id !== 'root') setMoving(id); };
+  const toggleFold = () => { const n = !fold; setFold(n); try { localStorage.setItem('branchlab-fold', n ? '1' : '0'); } catch {} };
+  // Reorders a box among the boxes that share its parent (its sub-branches follow it). Ctrl+Z undoes it.
+  const reorder = (id, d) => {
+    const cur = items.find(i => i.id === id);
+    if (!cur) return;
+    const sib = groupItems(items).get(cur.parent) || [];
+    const i = sib.findIndex(x => x.id === id), j = i + d;
+    if (i < 0 || j < 0 || j >= sib.length) return;
+    const order = sib.slice(); [order[i], order[j]] = [order[j], order[i]];
+    const ids = new Set(sib.map(x => x.id));
+    commit(); typing.current = null;
+    setItems(old => {
+      const slots = []; old.forEach((it, k) => { if (ids.has(it.id)) slots.push(k); });
+      const byId = new Map(old.map(it => [it.id, it]));
+      const out = old.slice();
+      // siblings are all stored as 'bottom' from now on, so the order of the list is the only thing that decides the display order
+      slots.forEach((k, n) => { out[k] = { ...byId.get(order[n].id), side: 'bottom' }; });
+      return out;
+    });
+    setTimeout(() => keepVisible(id), 140);
+  };
   const pick = id => {
     if (moving) { if (!descendants(items, moving).has(id)) reparent(moving, id); return; }
     setSelected(id);
@@ -422,8 +457,8 @@ export default function App() {
     if (k === 'Tab') { e.preventDefault(); if (typingNow) { intent.current = Date.now(); t.blur(); } go(e.shiftKey ? -1 : 1, true); return; }
     if (typingNow) return;
     const cur = items.find(i => i.id === selected);
-    if (k === 'ArrowDown') { e.preventDefault(); go(1); }
-    else if (k === 'ArrowUp') { e.preventDefault(); go(-1); }
+    if (k === 'ArrowDown') { e.preventDefault(); if (e.shiftKey) reorder(selected, 1); else go(1); }
+    else if (k === 'ArrowUp') { e.preventDefault(); if (e.shiftKey) reorder(selected, -1); else go(-1); }
     else if (k === 'ArrowLeft') { e.preventDefault(); if (cur && cur.parent) choose(cur.parent); }
     else if (k === 'ArrowRight') { e.preventDefault(); const kid = order.find(id => (items.find(i => i.id === id) || {}).parent === selected); if (kid) choose(kid); }
     else if (moving && k === 'Enter') { e.preventDefault(); pick(selected); }
@@ -433,6 +468,7 @@ export default function App() {
     else if (k === 'c' || k === 'C') { e.preventDefault(); share(); }
     else if (k === 'Delete' || k === 'Backspace') { e.preventDefault(); remove(selected); }
     else if (k === 'm' || k === 'M') { e.preventDefault(); startMove(selected); }
+    else if (k === 'w' || k === 'W') { e.preventDefault(); toggleFold(); }
     else if (k === '[' || k === ']') {
       e.preventDefault();
       const i = pages.findIndex(p => p.id === current);
@@ -449,19 +485,23 @@ export default function App() {
   // Callbacks given to the boxes keep the same identity forever, and a box object is only rebuilt when
   // something about it really changed: this keeps React Flow from re-reading every box on every keystroke
   const api = useRef({});
-  api.current = { rename, endEdit, add, addSibling, remove, startMove, pick, measure, follow: keepVisible,
+  api.current = { rename, endEdit, add, addSibling, remove, startMove, reorder, pick, measure, follow: keepVisible,
     lastIntent: () => intent.current, report: setDbg };
   const stable = useMemo(() => {
     const w = name => (...args) => api.current[name](...args);
     return { rename: w('rename'), endEdit: w('endEdit'), add: w('add'), addSibling: w('addSibling'), remove: w('remove'),
-      startMove: w('startMove'), pick: w('pick'), measure: w('measure'), follow: w('follow'), lastIntent: w('lastIntent'),
+      startMove: w('startMove'), reorder: w('reorder'), pick: w('pick'), measure: w('measure'), follow: w('follow'), lastIntent: w('lastIntent'),
       report: w('report'), select: setSelected };
   }, []);
+  const sibs = useMemo(() => groupItems(items), [items]);
   const nodeCache = useRef(new Map());
   const nodes = items.filter(i => positions[i.id]).map(i => {
     const pos = positions[i.id];
+    const sib = sibs.get(i.parent) || [];
+    const k = sib.findIndex(x => x.id === i.id);
     const flags = { top: i.parent === null, selected: selected === i.id, focusMe: focusId === i.id,
-      dim: !!(invalid && invalid.has(i.id)), moving: !!moving };
+      dim: !!(invalid && invalid.has(i.id)), moving: !!moving, fold,
+      canUp: k > 0, canDown: k >= 0 && k < sib.length - 1 };
     const sig = JSON.stringify([i.text, flags, pos.x, pos.y]);
     const hit = nodeCache.current.get(i.id);
     if (hit && hit.sig === sig) return hit.node;
@@ -509,7 +549,7 @@ export default function App() {
       .tabinput{width:60px;height:22px;flex:none;border:1px solid var(--blue);box-shadow:0 0 0 2px rgba(35,131,226,.2);border-radius:7px;padding:0 7px;font-family:inherit;font-size:11.5px;outline:none;color:var(--ink)}
 
       /* Help and copy fallback */
-      .help{position:absolute;left:8px;right:8px;top:8px;z-index:20;background:#fff;border-radius:10px;padding:10px 12px;font-size:12.5px;line-height:1.85;color:var(--ink);box-shadow:rgba(15,15,15,.05) 0 0 0 1px,rgba(15,15,15,.1) 0 3px 6px,rgba(15,15,15,.2) 0 9px 24px}
+      .help{position:absolute;left:8px;right:8px;top:8px;max-height:calc(100% - 16px);overflow:auto;z-index:20;background:#fff;border-radius:10px;padding:10px 12px;font-size:12.5px;line-height:1.85;color:var(--ink);box-shadow:rgba(15,15,15,.05) 0 0 0 1px,rgba(15,15,15,.1) 0 3px 6px,rgba(15,15,15,.2) 0 9px 24px}
       .help b{display:inline-block;min-width:100px;font-weight:600;color:var(--ink2)}
       .help .dbg{margin-top:6px;padding-top:6px;border-top:1px solid var(--soft);font-size:11px;color:var(--ink3);line-height:1.4}
       .share{padding:8px;background:#fff;border-top:1px solid var(--soft);display:flex;gap:6px;flex-wrap:wrap;align-items:flex-start}
@@ -537,6 +577,14 @@ export default function App() {
       .tools button:hover{background:var(--hover)}
       .tools .del{width:20px;padding:0;color:var(--ink2)}
       .tools .del:hover{background:rgba(235,87,87,.12);color:#eb5757}
+      .txt{position:relative}
+      .txt.clipped::after{content:'';position:absolute;left:0;right:0;bottom:0;height:18px;pointer-events:none;background:linear-gradient(to bottom,rgba(255,255,255,0),#fff)}
+      .branch.root .txt.clipped::after{background:linear-gradient(to bottom,rgba(247,246,243,0),#f7f6f3)}
+      .tools .sq{width:20px;padding:0}
+      .tools button:disabled{opacity:.3;cursor:default}
+      .tools button:disabled:hover{background:transparent}
+      .bar .iconbtn{width:22px;padding:0;display:flex;align-items:center;justify-content:center}
+      .bar .iconbtn.on{background:var(--hover);color:rgba(55,53,47,.9)}
 
       /* Zoom controls: same pill as the Notion toolbar, hidden until the mouse is over it */
       .app .react-flow__controls{display:flex;flex-direction:row;gap:1px;padding:2px;background:#fff;border:1px solid var(--line);border-radius:8px;box-shadow:rgba(15,15,15,.1) 0 2px 6px;margin:0 0 6px 12px;opacity:0;transition:opacity .15s ease}
@@ -567,6 +615,8 @@ export default function App() {
         <div><b>Ctrl+A</b>select all the text of the box</div>
         <div><b>C</b>copy this page as a text tree</div>
         <div><b>M</b>change the parent (then Enter on the new one)</div>
+        <div><b>Shift+↑ ↓</b>move the box up / down among its siblings</div>
+        <div><b>W</b>fold / unfold long text in all boxes</div>
         <div><b>Del</b>delete the branch</div>
         <div><b>[ and ]</b>previous / next page</div>
         <div><b>Ctrl+Z / Ctrl+Y</b>undo / redo</div>
@@ -608,6 +658,9 @@ export default function App() {
           <button className="tabadd" title="New page" onClick={newPage}>+</button>
         </div>
         <span className="spacer" />
+        <button className={'iconbtn' + (fold ? ' on' : '')} title="Fold long text: show only the first lines of each box (W)" onClick={toggleFold}>
+          <svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M1.5 3h9M1.5 6h9M1.5 9h5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" /></svg>
+        </button>
         <button title="Copy this page as a text tree (C)" onClick={share}>{copied ? 'Copied ✓' : 'Copy'}</button>
         <button title="Clear the current page" onClick={reset}>Reset</button>
         <button title="Keyboard shortcuts (?)" onClick={() => setHelp(h => !h)}>?</button>
