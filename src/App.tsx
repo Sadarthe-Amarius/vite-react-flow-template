@@ -8,6 +8,8 @@ const OLD_KEY = 'branchlab-notion-v2'; // single-page storage of earlier version
 // Without ?m the default map is used, exactly as before, so nothing already saved is touched.
 const MAP = (() => { try { return (new URLSearchParams(window.location.search).get('m') || '').replace(/[^\w-]/g, '').slice(0, 64); } catch { return ''; } })();
 const KEY = MAP ? 'branchlab-pages-v1:' + MAP : 'branchlab-pages-v1';
+const FOLD_KEY = 'branchlab-fold';
+const CLIP_KEY = 'branchlab-clip-v1'; // shared by every map and page of this browser, so copy / paste works between pages
 const makeStart = () => [
   { id: 'root', parent: null, side: 'bottom', text: 'My main decision' },
   { id: 'a', parent: 'root', side: 'left', text: 'Possibility A' },
@@ -17,6 +19,7 @@ const makeStart = () => [
 const INDENT = 34;
 const GAP = 24;
 const PAD = 14;
+const MAXH = 66; // height of 3 lines: what a folded box shows
 const TYPES = { branch: Branch };
 
 const validItems = list => Array.isArray(list) && list.some(i => i && i.id === 'root');
@@ -48,47 +51,84 @@ function descendants(items, id) {
   return gone;
 }
 
-function Branch({ id, data }) {
-  const box = useRef(null);
-  const area = useRef(null);
-  const caret = useRef(null);
-  const guard = useRef(0);
-  const focusedRef = useRef(false);
-  const [focused, setFocused] = useState(false);
-  const [clipped, setClipped] = useState(false);
-  // The box grows while typing (no inner scrolling) and any shift added by the browser is reset.
-  // Fold mode: a long box shows only its first 3 lines until you click into it (while you write, you always see everything)
+// ---------- Lines inside a box ----------
+// The text of a box is stored as plain lines. A line starting with "• " is a bullet point (so old maps keep working as they are).
+const BUL = '• ';
+const parseRows = text => String(text == null ? '' : text).split('\n').map(l =>
+  l.startsWith(BUL) ? { b: true, t: l.slice(BUL.length) } : l === '•' ? { b: true, t: '' } : { b: false, t: l });
+const joinRows = rows => rows.map(r => (r.b ? BUL : '') + r.t).join('\n');
+const rowsText = rows => rows.map(r => (r.b ? BUL : '') + r.t).join('\n');
+const keyOf = (box, i) => box + '|' + i;
+const splitKey = k => { const p = k.lastIndexOf('|'); return { box: k.slice(0, p), i: +k.slice(p + 1) }; };
+
+// Where the text cursor is on the screen (the textarea itself cannot tell us), so the view can follow what you type
+function caretRect(ta) {
+  const cs = getComputedStyle(ta);
+  const div = document.createElement('div');
+  ['boxSizing', 'width', 'fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'letterSpacing', 'lineHeight', 'wordSpacing',
+    'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft', 'borderTopWidth', 'borderRightWidth', 'borderBottomWidth', 'borderLeftWidth', 'wordBreak', 'overflowWrap']
+    .forEach(p => { div.style[p] = cs[p]; });
+  div.style.position = 'absolute'; div.style.visibility = 'hidden'; div.style.left = '-9999px'; div.style.top = '0';
+  div.style.whiteSpace = 'pre-wrap'; div.style.wordWrap = 'break-word'; div.style.height = 'auto'; div.style.overflow = 'hidden';
+  div.textContent = ta.value.slice(0, ta.selectionEnd);
+  const span = document.createElement('span');
+  span.textContent = ta.value.slice(ta.selectionEnd) || '.';
+  div.appendChild(span);
+  document.body.appendChild(div);
+  const top = span.offsetTop;
+  document.body.removeChild(div);
+  const lh = parseFloat(cs.lineHeight) || 21;
+  const tr = ta.getBoundingClientRect();
+  const scale = ta.offsetHeight ? tr.height / ta.offsetHeight : 1; // the map can be zoomed
+  return { top: tr.top + (top - ta.scrollTop) * scale, bottom: tr.top + (top - ta.scrollTop + lh) * scale };
+}
+
+// A text field that grows with its text (no inner scrolling) and can be told to take the cursor
+function Area({ value, reqSeq, reqPos, onFocusDone, ...rest }) {
+  const ref = useRef(null);
   const fit = () => {
-    const a = area.current;
+    const a = ref.current;
     if (!a) return;
     a.style.height = 'auto';
-    const full = a.scrollHeight;
-    const lh = parseFloat(getComputedStyle(a).lineHeight) || 21;
-    const max = Math.round(lh * 3);
-    const folded = !!data.fold && !focusedRef.current && full > max + 2;
-    a.style.height = (folded ? max : full) + 'px';
-    setClipped(folded);
+    a.style.height = a.scrollHeight + 'px';
     for (let p = a; p; p = p.parentElement) { if (p.scrollTop) p.scrollTop = 0; if (p.scrollLeft) p.scrollLeft = 0; }
   };
-  useLayoutEffect(() => { fit(); }, [data.text, data.fold, focused]);
-  // Focus guard: for a moment after each keystroke, if the text cursor disappears without the user clicking
-  // somewhere else, it is put back at the same place (frame by frame, so it also works if the box is briefly hidden)
-  const watch = () => {
-    const started = Date.now();
-    guard.current = started;
-    const tick = () => {
-      const a = area.current;
-      if (!a || guard.current !== started || Date.now() - started > 900 || data.lastIntent() >= started) return;
-      if (document.hasFocus() && document.activeElement !== a) {
-        a.focus({ preventScroll: true });
-        const c = caret.current;
-        if (c) { try { a.setSelectionRange(c[0], c[1]); } catch {} }
-        data.report('cursor restored ' + (Date.now() - started) + ' ms after a keystroke');
-      }
-      requestAnimationFrame(tick);
-    };
-    requestAnimationFrame(tick);
-  };
+  useLayoutEffect(() => { fit(); }, [value]);
+  useEffect(() => {
+    if (!reqSeq) return;
+    const a = ref.current;
+    if (!a) return;
+    a.focus({ preventScroll: true });
+    if (reqPos === 'all') a.select();
+    else { const p = reqPos === 'end' || reqPos == null ? a.value.length : Math.min(reqPos, a.value.length); a.setSelectionRange(p, p); }
+    onFocusDone && onFocusDone(a, reqSeq);
+  }, [reqSeq]);
+  return <textarea ref={ref} value={value} rows={1} {...rest} />;
+}
+
+function Branch({ id, data }) {
+  const box = useRef(null);
+  const inner = useRef(null);
+  const measureRef = useRef(null);
+  const guard = useRef(0);
+  const last = useRef({ el: null, caret: null });
+  const [clipped, setClipped] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const rows = useMemo(() => parseRows(data.text), [data.text]);
+  const folded = !!data.fold && !editing; // clicking into a box always shows all of it while you write
+  const selSet = new Set(data.selRows || []);
+
+  // Is there more text than the folded box shows? (then three dots tell you so)
+  const measureClip = () => { const nat = inner.current ? inner.current.offsetHeight : 0; setClipped(folded && nat > MAXH + 2); };
+  measureRef.current = measureClip;
+  useLayoutEffect(() => { measureClip(); });
+  useEffect(() => {
+    const el = inner.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => measureRef.current && measureRef.current());
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
   // Measures the real height of the box so boxes never overlap
   useEffect(() => {
     const el = box.current;
@@ -99,35 +139,129 @@ function Branch({ id, data }) {
     ro.observe(el);
     return () => ro.disconnect();
   }, [id]);
-  // A new branch gets the cursor immediately: just type
-  useEffect(() => {
-    if (!data.focusMe) return;
-    const t = setTimeout(() => { area.current?.focus({ preventScroll: true }); area.current?.select(); }, 90);
-    return () => clearTimeout(t);
-  }, [data.focusMe]);
-  // While typing, the view follows the text so you never write off screen
-  useEffect(() => {
-    if (document.activeElement !== area.current) return;
-    const r = requestAnimationFrame(() => data.follow(id, true));
-    return () => cancelAnimationFrame(r);
-  }, [data.text]);
+
+  // Focus guard: for a moment after each keystroke, if the text cursor disappears without the user clicking
+  // somewhere else, it is put back at the same place (frame by frame, so it also works if the box is briefly hidden)
+  const stopWatch = () => { guard.current = 0; };
+  const watch = ta => {
+    last.current = { el: ta, caret: [ta.selectionStart, ta.selectionEnd] };
+    const started = Date.now();
+    guard.current = started;
+    const tick = () => {
+      const a = last.current.el;
+      if (!a || !a.isConnected || guard.current !== started || Date.now() - started > 900 || data.lastIntent() >= started) return;
+      if (document.hasFocus() && document.activeElement !== a) {
+        a.focus({ preventScroll: true });
+        const c = last.current.caret;
+        if (c) { try { a.setSelectionRange(c[0], c[1]); } catch {} }
+        data.report('cursor restored ' + (Date.now() - started) + ' ms after a keystroke');
+      }
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  };
+  const follow = ta => requestAnimationFrame(() => data.followCaret(ta));
+
+  const edit = (nr, row, pos) => { stopWatch(); data.edit(id, nr, { structural: true, focus: { row, pos } }); };
+  const onChange = (e, i) => {
+    const ta = e.target, cur = rows[i];
+    const v = ta.value.replace(/\r?\n/g, ' ');
+    if (!cur.b && /^[-*] /.test(v) && !/^[-*] /.test(cur.t)) { // typing "- " or "* " starts a bullet, like in Notion
+      const nr = rows.slice(); nr[i] = { b: true, t: v.slice(2) }; edit(nr, i, 0); return;
+    }
+    const nr = rows.slice(); nr[i] = { ...cur, t: v };
+    watch(ta);
+    data.edit(id, nr, { structural: false });
+    follow(ta);
+  };
+  const onKey = (e, i) => {
+    if (e.nativeEvent.isComposing) return;
+    const ta = e.currentTarget, cur = rows[i], s = ta.selectionStart, en = ta.selectionEnd, k = e.key;
+    const plain = !e.ctrlKey && !e.metaKey && !e.altKey;
+    if (k === 'Enter' && plain) { // Enter = new bullet point, like in Notion (Shift+Enter = new line without bullet)
+      e.preventDefault();
+      if (cur.b && cur.t === '') { const nr = rows.slice(); nr[i] = { b: false, t: '' }; edit(nr, i, 0); return; } // empty bullet + Enter leaves the list
+      const nr = rows.slice();
+      nr[i] = { ...cur, t: ta.value.slice(0, s) };
+      nr.splice(i + 1, 0, { b: !e.shiftKey, t: ta.value.slice(en) });
+      edit(nr, i + 1, 0);
+    } else if (k === 'Backspace' && s === 0 && en === 0 && plain) {
+      if (cur.b) { e.preventDefault(); const nr = rows.slice(); nr[i] = { ...cur, b: false }; edit(nr, i, 0); }
+      else if (i > 0) { e.preventDefault(); const nr = rows.slice(); const p = rows[i - 1]; nr[i - 1] = { ...p, t: p.t + cur.t }; nr.splice(i, 1); edit(nr, i - 1, p.t.length); }
+    } else if (k === 'Delete' && s === ta.value.length && en === s && i < rows.length - 1 && plain) {
+      e.preventDefault(); const nr = rows.slice(); nr[i] = { ...cur, t: cur.t + rows[i + 1].t }; nr.splice(i + 1, 1); edit(nr, i, cur.t.length);
+    } else if ((k === 'ArrowUp' || k === 'ArrowDown') && !e.shiftKey && plain) {
+      const multi = ta.scrollHeight > 21.75 * 1.6; // a wrapped row: the arrows first move inside it
+      if (k === 'ArrowUp') {
+        if (i === 0 || (multi && s > 0)) return;
+        e.preventDefault(); stopWatch(); data.focusRow(id, i - 1, Math.min(s, rows[i - 1].t.length));
+      } else {
+        if (i === rows.length - 1 || (multi && s < ta.value.length)) return;
+        e.preventDefault(); stopWatch(); data.focusRow(id, i + 1, Math.min(s, rows[i + 1].t.length));
+      }
+    }
+  };
+  const onPaste = (e, i) => { // pasting several lines makes several bullet points
+    const txt = e.clipboardData ? e.clipboardData.getData('text') : '';
+    if (!/\n/.test(txt)) return;
+    e.preventDefault();
+    const ta = e.currentTarget, cur = rows[i];
+    const lines = txt.replace(/\r/g, '').split('\n').map(l => l.replace(/\s+$/, '')).map(l => ({ b: /^\s*[•\-*]\s/.test(l), t: l.replace(/^\s*[•\-*]\s+/, '') }));
+    const before = ta.value.slice(0, ta.selectionStart), after = ta.value.slice(ta.selectionEnd);
+    const nr = rows.slice();
+    nr[i] = { ...cur, t: before + lines[0].t };
+    const tail = lines.slice(1).map(l => ({ b: true, t: l.t }));
+    const endLen = tail[tail.length - 1].t.length;
+    tail[tail.length - 1].t += after;
+    nr.splice(i + 1, 0, ...tail);
+    edit(nr, i + tail.length, endLen);
+  };
+
+  const dropCls = i => data.drop && data.drop.idx === i ? (data.drop.after ? ' drop-after' : ' drop-before') : '';
   const cls = 'branch' + (data.top ? ' root' : '') + (data.selected ? ' selected' : '') + (data.dim ? ' dim' : '');
-  return <div ref={box} className={cls} onClick={() => data.pick(id)}>
+  return <div ref={box} className={cls}
+    onClick={e => { if (!e.nativeEvent.__g) data.clearRows(); data.pick(id); }}
+    onFocusCapture={() => setEditing(true)}
+    onBlurCapture={e => { if (e.relatedTarget && box.current && box.current.contains(e.relatedTarget)) return; setEditing(false); data.endEdit(); }}
+    onDragOver={e => { if (!data.dragging()) return; e.preventDefault(); data.setDrop(id, rows.length - 1, true); }}
+    onDrop={e => { if (!data.dragging()) return; e.preventDefault(); data.rowDrop(id, rows.length - 1, true); }}>
     <Handle type="target" position={Position.Left} style={{ opacity: 0, top: 24 }} />
-    <div className={'txt' + (clipped ? ' clipped' : '')}>
-      <textarea ref={area} className="nodrag nopan" value={data.text} rows={1} spellCheck={false} aria-label="Branch text"
-        onChange={e => { fit(); caret.current = [e.target.selectionStart, e.target.selectionEnd]; watch(); data.rename(id, e.target.value); }}
-        onSelect={e => { caret.current = [e.target.selectionStart, e.target.selectionEnd]; }}
-        onFocus={() => { focusedRef.current = true; setFocused(true); data.select(id); }}
-        onBlur={() => { focusedRef.current = false; setFocused(false); data.endEdit(); }}
-        placeholder="Write your idea..." />
+    <div className={'clamp' + (clipped ? ' clipped' : '')} style={folded ? { maxHeight: MAXH, overflow: 'hidden' } : undefined}>
+      <div ref={inner} className="rows">
+        {rows.map((r, i) => {
+          const fr = data.focusReq;
+          const mine = fr && (fr.row === 'last' ? i === rows.length - 1 : fr.row === i);
+          return <div key={i} className={'row' + (r.b ? ' b' : '') + (selSet.has(i) ? ' sel' : '') + dropCls(i)}
+            onPointerEnter={() => data.rowEnter(id, i)}
+            onDragOver={e => { if (!data.dragging()) return; e.preventDefault(); e.stopPropagation(); const b = e.currentTarget.getBoundingClientRect(); data.setDrop(id, i, e.clientY > b.top + b.height / 2); }}
+            onDrop={e => { if (!data.dragging()) return; e.preventDefault(); e.stopPropagation(); const b = e.currentTarget.getBoundingClientRect(); data.rowDrop(id, i, e.clientY > b.top + b.height / 2); }}>
+            <span className="g nodrag nopan" draggable={selSet.has(i)} title={selSet.has(i) ? 'Drag to move the selected lines' : 'Click to select this line (Shift / Ctrl+click for several)'}
+              onPointerDown={e => { if (e.button !== 0) return; e.nativeEvent.__g = true; data.rowDown(id, i, e); }}
+              onClick={e => { e.nativeEvent.__g = true; data.rowClick(id, i, e); }}
+              onDragStart={e => { data.rowDragStart(id, i, e, e.currentTarget.closest('.row')); }}
+              onDragEnd={() => data.dragEnd()} />
+            <Area className="nodrag nopan" value={r.t} spellCheck={false} aria-label="Branch text" placeholder={i === 0 ? 'Write your idea...' : ''}
+              reqSeq={mine ? fr.seq : 0} reqPos={mine ? fr.pos : null}
+              onFocusDone={(a, seq) => { data.focusDone(seq); last.current = { el: a, caret: [a.selectionStart, a.selectionEnd] }; follow(a); }}
+              onChange={e => onChange(e, i)} onKeyDown={e => onKey(e, i)} onPaste={e => onPaste(e, i)}
+              onSelect={e => { last.current.caret = [e.target.selectionStart, e.target.selectionEnd]; }}
+              onFocus={() => data.select(id)} />
+          </div>;
+        })}
+      </div>
+      {clipped && <span className="dots" title="Folded: click the box to see everything">…</span>}
     </div>
     {data.selected && !data.moving && <div className="tools nodrag nopan">
       <button className="sq" title="Move up among its siblings (Shift+↑)" disabled={!data.canUp} onClick={e => { e.stopPropagation(); data.reorder(id, -1); }}>↑</button>
       <button className="sq" title="Move down among its siblings (Shift+↓)" disabled={!data.canDown} onClick={e => { e.stopPropagation(); data.reorder(id, 1); }}>↓</button>
+      <button className="sq" title="Fold / unfold only this box (Shift+W)" onClick={e => { e.stopPropagation(); data.toggleBoxFold(id); }}>
+        <svg width="11" height="11" viewBox="0 0 12 12" fill="none"><path d="M1.5 3h9M1.5 6h9M1.5 9h5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" /></svg>
+      </button>
       {id !== 'root' && <button title="Change the parent of this branch (M)" onClick={e => { e.stopPropagation(); data.startMove(id); }}>Move</button>}
       <button title="Add a box at the same level (S)" onClick={e => { e.stopPropagation(); data.addSibling(id); }}>+ Sibling</button>
-      {id !== 'root' && <button className="del" title="Delete branch (Del)" onClick={e => { e.stopPropagation(); data.remove(id); }}>✕</button>}
+      {data.canPaste && <button title="Paste here what you copied (Ctrl+V)" onClick={e => { e.stopPropagation(); data.paste(id); }}>Paste</button>}
+      {id !== 'root' && <button className="del" title="Delete this box: its sub-branches move up to its parent (Shift+click: delete them too)"
+        onClick={e => { e.stopPropagation(); data.remove(id, e.shiftKey); }}>✕</button>}
     </div>}
     <button className="plus nodrag nopan" title="Add a sub-branch (A)"
       onClick={e => { e.stopPropagation(); data.add(id, 'bottom'); }}>+</button>
@@ -144,18 +278,32 @@ function groupItems(items) {
   return groups;
 }
 
+// Makes the display order of some sibling boxes explicit: they all become 'bottom' and the order of the list decides
+function setSiblingOrder(list, orderIds) {
+  const ids = new Set(orderIds);
+  const slots = [];
+  list.forEach((it, k) => { if (ids.has(it.id)) slots.push(k); });
+  if (slots.length !== orderIds.length) return list;
+  const by = new Map(list.map(it => [it.id, it]));
+  const out = list.slice();
+  slots.forEach((k, n) => { out[k] = { ...by.get(orderIds[n]), side: 'bottom' }; });
+  return out;
+}
+
 // The whole page as a plain text tree (no instructions: the structure alone tells the story)
 function toOutline(items) {
   const groups = groupItems(items);
   const lines = [];
   const seen = new Set();
-  const clean = item => (item.text || '').trim().replace(/\s*\n\s*/g, ' ') || '(empty)';
   const walk = (item, prefix, last, top) => {
     if (seen.has(item.id)) return;
     seen.add(item.id);
-    lines.push(top ? clean(item) : prefix + (last ? '└─ ' : '├─ ') + clean(item));
+    const rows = parseRows(item.text).filter((r, i) => i === 0 || r.t.trim());
+    const title = (rows[0] && rows[0].t.trim()) || '(empty)';
+    lines.push(top ? title : prefix + (last ? '└─ ' : '├─ ') + title);
     const kids = groups.get(item.id) || [];
     const next = top ? '' : prefix + (last ? '   ' : '│  ');
+    for (const r of rows.slice(1)) lines.push(next + '   ' + (r.b ? '• ' : '') + r.t.trim());
     kids.forEach((child, i) => walk(child, next, i === kids.length - 1, false));
   };
   (groups.get(null) || []).forEach((top, i) => { if (i) lines.push(''); walk(top, '', true, true); });
@@ -173,6 +321,17 @@ const copyText = async text => {
     return ok;
   } catch { return false; }
 };
+
+// What you copied or cut inside BranchLab (a whole branch, or some lines). It is kept in the browser so it survives changing page.
+const readClip = () => {
+  try {
+    const c = JSON.parse(localStorage.getItem(CLIP_KEY));
+    if (c && c.kind === 'branch' && Array.isArray(c.items) && c.items.length) return c;
+    if (c && c.kind === 'rows' && Array.isArray(c.rows) && c.rows.length) return c;
+  } catch {}
+  return null;
+};
+const saveClip = c => { try { localStorage.setItem(CLIP_KEY, JSON.stringify(c)); } catch {} };
 
 function layout(items, heights) {
   const groups = groupItems(items);
@@ -197,11 +356,17 @@ export default function App() {
   const items = page.items;
   const [selected, setSelected] = useState('root');
   const [focusId, setFocusId] = useState(null);
+  const [focusReq, setFocusReq] = useState(null); // asks one line to take the text cursor { box, row, pos, seq }
+  const focusSeq = useRef(0);
   const [heights, setHeights] = useState({});
   const [moving, setMoving] = useState(null); // box being moved
+  const [rowSel, setRowSel] = useState([]); // selected lines: ["boxId|index", ...]
+  const [dropAt, setDropAt] = useState(null); // where dragged lines would land { box, idx, after }
+  const [clip, setClip] = useState(readClip);
+  const clipRef = useRef(clip); clipRef.current = clip;
   const [help, setHelp] = useState(false);
   const [pageMenu, setPageMenu] = useState(false); // popup with every page, opened from the page label
-  const [fold, setFold] = useState(() => { try { return localStorage.getItem('branchlab-fold') === '1'; } catch { return false; } }); // long boxes show only their first lines
+  const [fold, setFold] = useState(() => { try { return localStorage.getItem(FOLD_KEY) === '1'; } catch { return false; } }); // long boxes show only their first lines
   const [dbg, setDbg] = useState('none so far');
   const [shareText, setShareText] = useState(null); // shown only if the clipboard is blocked
   const [copied, setCopied] = useState(false);
@@ -211,20 +376,31 @@ export default function App() {
   const [active, setActive] = useState(() => typeof document !== 'undefined' && document.hasFocus());
   const rf = useRef(null);
   const intent = useRef(0); // last moment a loss of focus was wanted (click, Tab, Esc)
+  const anchor = useRef(null); // last clicked line (for Shift+click ranges)
+  const sweep = useRef(null); // line selection by holding the mouse down and sweeping over lines
+  const dragging = useRef(false);
 
   useEffect(() => {
     const on = () => setActive(true);
     const off = () => setActive(false);
     const mark = () => { intent.current = Date.now(); };
+    const up = () => { sweep.current = null; };
+    const store_ = e => { if (e.key === CLIP_KEY) setClip(readClip()); };
     window.addEventListener('focus', on);
     window.addEventListener('blur', off);
     window.addEventListener('pointerdown', on, true);
     window.addEventListener('pointerdown', mark, true);
+    window.addEventListener('pointerup', up, true);
+    window.addEventListener('pointercancel', up, true);
+    window.addEventListener('storage', store_);
     return () => {
       window.removeEventListener('focus', on);
       window.removeEventListener('blur', off);
       window.removeEventListener('pointerdown', on, true);
       window.removeEventListener('pointerdown', mark, true);
+      window.removeEventListener('pointerup', up, true);
+      window.removeEventListener('pointercancel', up, true);
+      window.removeEventListener('storage', store_);
     };
   }, []);
 
@@ -252,6 +428,20 @@ export default function App() {
     const v = inst.getViewport();
     inst.setViewport({ x: v.x + dx, y: v.y + dy, zoom: v.zoom }, typingMode ? undefined : { duration: 120 });
   };
+  // While you write, the view follows the text cursor itself (not the top of the box), so you always see what you type
+  const followCaret = ta => {
+    const inst = rf.current;
+    const wrap = document.querySelector('.canvas');
+    if (!inst || !wrap || !ta || !ta.isConnected) return;
+    const r = caretRect(ta), b = wrap.getBoundingClientRect();
+    const mt = 56, mb = 24;
+    let dy = 0;
+    if (r.bottom > b.bottom - mb) dy = (b.bottom - mb) - r.bottom;
+    else if (r.top < b.top + mt) dy = (b.top + mt) - r.top;
+    if (Math.abs(dy) < 1) return;
+    const v = inst.getViewport();
+    inst.setViewport({ x: v.x, y: v.y + dy, zoom: v.zoom });
+  };
 
   // History: no confirmations anywhere, Ctrl+Z brings anything back (it covers all pages)
   const past = useRef([]);
@@ -264,10 +454,10 @@ export default function App() {
     future.current = [];
     bump(n => n + 1);
   };
-  const resetView = () => { setHeights({}); setSelected('root'); setFocusId(null); setMoving(null); typing.current = null; };
+  const resetView = () => { setHeights({}); setSelected('root'); setFocusId(null); setFocusReq(null); setMoving(null); setRowSel([]); setDropAt(null); typing.current = null; };
   const restore = snap => {
     if (snap.current !== storeRef.current.current) resetView();
-    storeRef.current = snap; setStore(snap); typing.current = null; setFocusId(null); setMoving(null);
+    storeRef.current = snap; setStore(snap); typing.current = null; setFocusId(null); setFocusReq(null); setMoving(null); setRowSel([]);
     const snapItems = (snap.pages.find(p => p.id === snap.current) || { items: [] }).items;
     setSelected(s => snapItems.some(i => i.id === s) ? s : 'root'); bump(n => n + 1);
   };
@@ -295,37 +485,56 @@ export default function App() {
     if (t && (t.scrollTop || t.scrollLeft)) { t.scrollTop = 0; t.scrollLeft = 0; }
   };
 
-  const rename = (id, text) => {
-    if (typing.current !== id) { commit(); typing.current = id; }
-    setItems(old => old.map(i => i.id === id ? { ...i, text } : i));
+  const fr = (box, row, pos) => setFocusReq({ box, row, pos, seq: ++focusSeq.current });
+  const focusDone = seq => setFocusReq(f => (f && f.seq === seq ? null : f));
+  const clearRows = () => setRowSel(s => (s.length ? [] : s));
+  // Writes new lines into a box. structural = Enter / merge / paste (own undo step); otherwise normal typing (one undo step per typing session)
+  const editRows = (id, nextRows, opts = {}) => {
+    const text = joinRows(nextRows);
+    if (opts.structural) { commit(); typing.current = null; }
+    else if (typing.current !== id) { commit(); typing.current = id; }
+    clearRows();
+    setItems(old => old.map(i => (i.id === id ? { ...i, text } : i)));
+    if (opts.focus) fr(id, opts.focus.row, opts.focus.pos);
   };
   const endEdit = () => { typing.current = null; };
   const add = (parent, side) => { const id = crypto.randomUUID();
-    commit(); typing.current = null;
+    commit(); typing.current = null; clearRows();
     setItems(old => [...old, { id, parent, side, text: 'New possibility' }]);
-    setSelected(id); setFocusId(id); };
+    setSelected(id); setFocusId(id); fr(id, 0, 'all'); };
   // Same level as the chosen box, placed right after it (also works for the initial box)
   const addSibling = id => {
     const cur = items.find(i => i.id === id);
     if (!cur) return;
     const nid = crypto.randomUUID();
-    commit(); typing.current = null;
+    commit(); typing.current = null; clearRows();
     setItems(old => {
       const idx = old.findIndex(i => i.id === id);
       const copy = old.slice();
       copy.splice(idx + 1, 0, { id: nid, parent: cur.parent, side: cur.side, text: cur.parent === null ? 'New decision' : 'New possibility' });
       return copy;
     });
-    setSelected(nid); setFocusId(nid);
+    setSelected(nid); setFocusId(nid); fr(nid, 0, 'all');
   };
-  const remove = (target = selected) => {
+  // Deleting a box: its sub-branches are NOT lost, they move up and join its parent, at the place the box had.
+  // withSub = true (Shift) deletes the box together with everything below it.
+  const remove = (target = selected, withSub = false) => {
     if (target === 'root') return;
     const cur = items.find(i => i.id === target);
     if (!cur) return;
-    const gone = descendants(items, target);
-    commit(); typing.current = null;
-    setItems(old => old.filter(i => !gone.has(i.id)));
-    setSelected(cur.parent || 'root'); setFocusId(null);
+    commit(); typing.current = null; clearRows();
+    if (withSub) {
+      const gone = descendants(items, target);
+      setItems(old => old.filter(i => !gone.has(i.id)));
+      setSelected(cur.parent || 'root'); setFocusId(null);
+      return;
+    }
+    const kids = (groupItems(items).get(target) || []).map(k => k.id);
+    const sib = (groupItems(items).get(cur.parent) || []).map(x => x.id);
+    const order = [];
+    for (const x of sib) { if (x === target) kids.forEach(k => order.push(k)); else order.push(x); }
+    setItems(old => setSiblingOrder(old.filter(i => i.id !== target).map(i => (i.parent === target ? { ...i, parent: cur.parent } : i)), order));
+    setSelected(kids[0] || cur.parent || 'root'); setFocusId(null);
   };
   // Clears the current page only (other pages are untouched)
   const reset = () => { commit(); resetView(); setItems(makeStart()); };
@@ -343,27 +552,210 @@ export default function App() {
     setTimeout(() => keepVisible(id), 140);
   };
   const startMove = id => { if (id !== 'root') setMoving(id); };
-  const toggleFold = () => { const n = !fold; setFold(n); try { localStorage.setItem('branchlab-fold', n ? '1' : '0'); } catch {} };
+  const anyOverride = () => storeRef.current.pages.some(p => p.items.some(i => i.fold !== undefined));
+  // All boxes: fold long text or not (this also resets the choice made on single boxes)
+  const toggleFold = () => {
+    const n = !fold;
+    if (anyOverride()) {
+      commit();
+      setStore(s => ({ ...s, pages: s.pages.map(p => ({ ...p, items: p.items.map(i => { if (i.fold === undefined) return i; const { fold: _f, ...r } = i; return r; }) })) }));
+    }
+    setFold(n);
+    try { localStorage.setItem(FOLD_KEY, n ? '1' : '0'); } catch {}
+  };
+  // Only the chosen box: fold or unfold it, whatever the general setting is
+  const toggleBoxFold = id => {
+    const it = items.find(i => i.id === id);
+    if (!it) return;
+    const eff = it.fold === undefined ? fold : it.fold;
+    commit();
+    setItems(old => old.map(i => (i.id === id ? { ...i, fold: !eff } : i)));
+  };
   // Reorders a box among the boxes that share its parent (its sub-branches follow it). Ctrl+Z undoes it.
   const reorder = (id, d) => {
     const cur = items.find(i => i.id === id);
     if (!cur) return;
-    const sib = groupItems(items).get(cur.parent) || [];
-    const i = sib.findIndex(x => x.id === id), j = i + d;
-    if (i < 0 || j < 0 || j >= sib.length) return;
-    const order = sib.slice(); [order[i], order[j]] = [order[j], order[i]];
-    const ids = new Set(sib.map(x => x.id));
+    const order = (groupItems(items).get(cur.parent) || []).map(x => x.id);
+    const i = order.indexOf(id), j = i + d;
+    if (i < 0 || j < 0 || j >= order.length) return;
+    [order[i], order[j]] = [order[j], order[i]];
     commit(); typing.current = null;
-    setItems(old => {
-      const slots = []; old.forEach((it, k) => { if (ids.has(it.id)) slots.push(k); });
-      const byId = new Map(old.map(it => [it.id, it]));
-      const out = old.slice();
-      // siblings are all stored as 'bottom' from now on, so the order of the list is the only thing that decides the display order
-      slots.forEach((k, n) => { out[k] = { ...byId.get(order[n].id), side: 'bottom' }; });
-      return out;
-    });
+    setItems(old => setSiblingOrder(old, order));
     setTimeout(() => keepVisible(id), 140);
   };
+
+  // ---------- Lines: selection, move, copy ----------
+  const selInfo = () => {
+    const ord = new Map(items.map((it, k) => [it.id, k]));
+    const byBox = new Map(items.map(it => [it.id, parseRows(it.text)]));
+    const sel = rowSel.map(splitKey).filter(s => byBox.has(s.box) && s.i >= 0 && s.i < byBox.get(s.box).length)
+      .sort((a, b) => (ord.get(a.box) - ord.get(b.box)) || a.i - b.i);
+    return { byBox, sel };
+  };
+  const writeBoxes = map => setItems(old => old.map(it => {
+    if (!map.has(it.id)) return it;
+    const rs = map.get(it.id);
+    return { ...it, text: joinRows(rs.length ? rs : [{ b: false, t: '' }]) };
+  }));
+  const rowDown = (box, i, e) => {
+    if (moving) return;
+    setSelected(box);
+    intent.current = Date.now();
+    if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); // so the keyboard shortcuts act on the lines, not on a text field
+    const key = keyOf(box, i), mod = e.ctrlKey || e.metaKey;
+    if (e.shiftKey && anchor.current && anchor.current.box === box) { // Shift+click: everything between the last clicked line and this one
+      const lo = Math.min(anchor.current.i, i), hi = Math.max(anchor.current.i, i);
+      const range = []; for (let n = lo; n <= hi; n++) range.push(keyOf(box, n));
+      setRowSel(s => (mod ? Array.from(new Set([...s, ...range])) : range));
+      e.preventDefault(); return;
+    }
+    if (mod) { // Ctrl+click: add or remove one line (also from another box)
+      setRowSel(s => (s.includes(key) ? s.filter(k => k !== key) : [...s, key]));
+      anchor.current = { box, i }; e.preventDefault(); return;
+    }
+    if (rowSel.includes(key)) return; // already selected: a drag from here moves all the selected lines
+    setRowSel([key]); anchor.current = { box, i }; sweep.current = { box, anchor: i };
+    e.preventDefault();
+  };
+  const rowClick = (box, i, e) => {
+    if (e.shiftKey || e.ctrlKey || e.metaKey || moving) return;
+    setRowSel([keyOf(box, i)]); anchor.current = { box, i };
+  };
+  const rowEnter = (box, i) => { // holding the mouse down and sweeping over lines selects them
+    const s = sweep.current;
+    if (!s || s.box !== box) return;
+    const lo = Math.min(s.anchor, i), hi = Math.max(s.anchor, i);
+    const range = []; for (let n = lo; n <= hi; n++) range.push(keyOf(box, n));
+    setRowSel(range);
+  };
+  const rowDragStart = (box, i, e, rowEl) => {
+    dragging.current = true;
+    const { byBox, sel } = selInfo();
+    try {
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', sel.map(s => rowsText([byBox.get(s.box)[s.i]])).join('\n'));
+      if (rowEl) e.dataTransfer.setDragImage(rowEl, 12, 10);
+    } catch {}
+  };
+  const dragEnd = () => { dragging.current = false; setDropAt(null); };
+  const setDrop = (box, idx, after) => setDropAt(d => (d && d.box === box && d.idx === idx && d.after === after ? d : { box, idx, after }));
+  // Moves the selected lines (they can come from several boxes) before / after one line of any box
+  const moveRows = (tBox, tIdx, after) => {
+    const { byBox, sel } = selInfo();
+    if (!sel.length || !byBox.has(tBox)) return;
+    if (sel.some(s => s.box === tBox && s.i === tIdx)) return;
+    const moved = sel.map(s => ({ ...byBox.get(s.box)[s.i] }));
+    const insertAt = tIdx + (after ? 1 : 0);
+    const removedBefore = sel.filter(s => s.box === tBox && s.i < insertAt).length;
+    const gone = new Set(sel.map(s => keyOf(s.box, s.i)));
+    const next = new Map();
+    for (const [b, rs] of byBox) next.set(b, rs.filter((_, i) => !gone.has(keyOf(b, i))));
+    const at = insertAt - removedBefore;
+    next.get(tBox).splice(at, 0, ...moved);
+    const touched = new Set([...sel.map(s => s.box), tBox]);
+    commit(); typing.current = null;
+    writeBoxes(new Map([...touched].map(b => [b, next.get(b)])));
+    setRowSel(moved.map((_, n) => keyOf(tBox, at + n)));
+    setSelected(tBox);
+  };
+  const rowDrop = (box, idx, after) => { dragging.current = false; setDropAt(null); moveRows(box, idx, after); };
+  // Alt+↑ / Alt+↓: moves the selected lines (or the line you are writing in) up / down inside their box
+  const shiftRows = d => {
+    let keys = rowSel, refocus = null;
+    const act = document.activeElement;
+    if (!keys.length && act && act.matches && act.matches('.row textarea')) {
+      const row = act.closest('.row'), node = act.closest('.react-flow__node');
+      if (row && node) { const idx = Array.prototype.indexOf.call(row.parentElement.children, row); keys = [keyOf(node.dataset.id, idx)]; refocus = { box: node.dataset.id, pos: act.selectionStart }; }
+    }
+    if (!keys.length) return;
+    const byBox = new Map(items.map(it => [it.id, parseRows(it.text)]));
+    const perBox = new Map();
+    for (const k of keys) { const s = splitKey(k); if (byBox.has(s.box)) perBox.set(s.box, [...(perBox.get(s.box) || []), s.i]); }
+    const changed = new Map(), newSel = [];
+    for (const [b, idxs] of perBox) {
+      const rs = byBox.get(b).slice(), n = rs.length;
+      const flags = rs.map((_, i) => idxs.includes(i));
+      if (d < 0) { for (let i = 1; i < n; i++) if (flags[i] && !flags[i - 1]) { [rs[i - 1], rs[i]] = [rs[i], rs[i - 1]]; [flags[i - 1], flags[i]] = [flags[i], flags[i - 1]]; } }
+      else { for (let i = n - 2; i >= 0; i--) if (flags[i] && !flags[i + 1]) { [rs[i + 1], rs[i]] = [rs[i], rs[i + 1]]; [flags[i + 1], flags[i]] = [flags[i], flags[i + 1]]; } }
+      flags.forEach((f, i) => { if (f) newSel.push(keyOf(b, i)); });
+      if (joinRows(rs) !== joinRows(byBox.get(b))) changed.set(b, rs);
+    }
+    if (!changed.size) return;
+    commit(); typing.current = null;
+    writeBoxes(changed);
+    if (refocus) { const s = splitKey(newSel.find(k => splitKey(k).box === refocus.box)); fr(refocus.box, s.i, refocus.pos); }
+    else setRowSel(newSel);
+  };
+  const deleteRows = () => {
+    const { byBox, sel } = selInfo();
+    if (!sel.length) return;
+    const gone = new Set(sel.map(s => keyOf(s.box, s.i)));
+    const map = new Map();
+    for (const b of new Set(sel.map(s => s.box))) map.set(b, byBox.get(b).filter((_, i) => !gone.has(keyOf(b, i))));
+    commit(); typing.current = null;
+    writeBoxes(map); setRowSel([]);
+  };
+  const putClip = c => { saveClip(c); setClip(c); clipRef.current = c; };
+  const copyRows = cut => {
+    const { byBox, sel } = selInfo();
+    if (!sel.length) return;
+    const rows = sel.map(s => ({ ...byBox.get(s.box)[s.i] }));
+    putClip({ kind: 'rows', rows });
+    copyText(rowsText(rows));
+    if (cut) deleteRows();
+  };
+  const pasteRows = boxId => {
+    const c = clipRef.current || readClip();
+    if (!c || c.kind !== 'rows') return;
+    let box = boxId, idx = null;
+    const { sel } = selInfo();
+    if (sel.length) { const l = sel[sel.length - 1]; box = l.box; idx = l.i + 1; }
+    const it = items.find(i => i.id === box);
+    if (!it) return;
+    const rs = parseRows(it.text);
+    const only = rs.length === 1 && !rs[0].t;
+    const at = only ? 0 : idx == null ? rs.length : idx;
+    if (only) rs.splice(0, 1);
+    rs.splice(at, 0, ...c.rows.map(r => ({ ...r })));
+    commit(); typing.current = null;
+    writeBoxes(new Map([[box, rs]]));
+    setRowSel(c.rows.map((_, n) => keyOf(box, at + n))); setSelected(box);
+  };
+
+  // ---------- Branches: copy / cut / paste, also from one page to another ----------
+  const copyBranch = (id, cut) => {
+    const sub = descendants(items, id);
+    const list = items.filter(i => sub.has(i.id)).map(i => ({ ...i }));
+    putClip({ kind: 'branch', rootId: id, items: list });
+    copyText(toOutline(list.map(i => (i.id === id ? { ...i, parent: null } : i))));
+    if (cut && id !== 'root') remove(id, true);
+  };
+  // The pasted branch keeps all its own connections and joins the box you choose as a new last sub-branch
+  const pasteBranch = parentId => {
+    const c = clipRef.current || readClip();
+    if (!c || c.kind !== 'branch' || !items.some(i => i.id === parentId)) return;
+    const map = new Map(c.items.map(i => [i.id, crypto.randomUUID()]));
+    const newRoot = map.get(c.rootId);
+    if (!newRoot) return;
+    const fresh = c.items.map(i => ({
+      ...i, id: map.get(i.id),
+      parent: i.id === c.rootId ? parentId : (map.has(i.parent) ? map.get(i.parent) : parentId),
+      side: i.id === c.rootId ? 'bottom' : i.side,
+    }));
+    commit(); typing.current = null; clearRows();
+    setItems(old => {
+      const merged = [...old, ...fresh];
+      const kids = (groupItems(merged).get(parentId) || []).map(x => x.id).filter(x => x !== newRoot);
+      return setSiblingOrder(merged, [...kids, newRoot]);
+    });
+    setSelected(newRoot); setFocusId(newRoot);
+  };
+  const paste = boxId => {
+    const c = clipRef.current || readClip();
+    if (!c) return;
+    if (c.kind === 'branch') pasteBranch(boxId); else pasteRows(boxId);
+  };
+
   const pick = id => {
     if (moving) { if (!descendants(items, moving).has(id)) reparent(moving, id); return; }
     setSelected(id);
@@ -422,10 +814,7 @@ export default function App() {
     i = wrap ? (i + order.length) % order.length : Math.max(0, Math.min(order.length - 1, i));
     choose(order[i]);
   };
-  const edit = id => {
-    const ta = document.querySelector('.react-flow__node[data-id="' + id + '"] textarea');
-    if (ta) { ta.focus({ preventScroll: true }); const n = ta.value.length; ta.setSelectionRange(n, n); }
-  };
+  const focusBox = id => fr(id, 'last', 'end'); // start writing at the end of the box
 
   // Keyboard shortcuts (the handler is replaced on every render so it always sees the latest state)
   const keyRef = useRef(null);
@@ -435,40 +824,57 @@ export default function App() {
     const k = e.key;
     if (e.ctrlKey || e.metaKey) {
       const kk = k.toLowerCase();
-      if (kk === 'a') { // select all: only the text of the box, never the interface around it
+      if (kk === 'a') { // select all: only the text, never the interface around it
         if (t && t.tagName === 'INPUT') return;
         e.preventDefault();
-        const ta = typingNow ? t : document.querySelector('.react-flow__node[data-id="' + selected + '"] textarea');
-        if (ta) { ta.focus({ preventScroll: true }); ta.select(); }
+        if (typingNow && t.matches && t.matches('.row textarea')) {
+          if (t.value.length && t.selectionStart === 0 && t.selectionEnd === t.value.length) { // second Ctrl+A: select every line of the box
+            const node = t.closest('.react-flow__node');
+            const n = parseRows((items.find(i => i.id === node.dataset.id) || { text: '' }).text).length;
+            intent.current = Date.now(); t.blur();
+            setRowSel(Array.from({ length: n }, (_, i) => keyOf(node.dataset.id, i)));
+          } else t.select();
+        } else {
+          const it = items.find(i => i.id === selected);
+          if (it) setRowSel(parseRows(it.text).map((_, i) => keyOf(it.id, i)));
+        }
         return;
       }
       if (kk === 'z' && !e.shiftKey) { e.preventDefault(); undo(); }
       else if (kk === 'y' || (kk === 'z' && e.shiftKey)) { e.preventDefault(); redo(); }
+      else if (!typingNow && kk === 'c') { e.preventDefault(); if (rowSel.length) copyRows(false); else copyBranch(selected, false); }
+      else if (!typingNow && kk === 'x') { e.preventDefault(); if (rowSel.length) copyRows(true); else copyBranch(selected, true); }
+      else if (!typingNow && kk === 'v') { e.preventDefault(); paste(selected); }
       return;
     }
-    if (e.altKey) return;
+    if (e.altKey) {
+      if (k === 'ArrowUp' || k === 'ArrowDown') { e.preventDefault(); shiftRows(k === 'ArrowUp' ? -1 : 1); }
+      return;
+    }
     if (k === 'Escape') {
       if (moving) setMoving(null);
       else if (pageMenu) setPageMenu(false);
+      else if (rowSel.length && !typingNow) setRowSel([]);
       else if (typingNow) { intent.current = Date.now(); t.blur(); }
       else if (help) setHelp(false);
       return;
     }
     if (k === 'Tab') { e.preventDefault(); if (typingNow) { intent.current = Date.now(); t.blur(); } go(e.shiftKey ? -1 : 1, true); return; }
     if (typingNow) return;
+    if (rowSel.length && (k === 'Delete' || k === 'Backspace')) { e.preventDefault(); deleteRows(); return; }
     const cur = items.find(i => i.id === selected);
     if (k === 'ArrowDown') { e.preventDefault(); if (e.shiftKey) reorder(selected, 1); else go(1); }
     else if (k === 'ArrowUp') { e.preventDefault(); if (e.shiftKey) reorder(selected, -1); else go(-1); }
     else if (k === 'ArrowLeft') { e.preventDefault(); if (cur && cur.parent) choose(cur.parent); }
     else if (k === 'ArrowRight') { e.preventDefault(); const kid = order.find(id => (items.find(i => i.id === id) || {}).parent === selected); if (kid) choose(kid); }
     else if (moving && k === 'Enter') { e.preventDefault(); pick(selected); }
-    else if (k === 'Enter' || k === 'F2' || k === 'e' || k === 'E') { e.preventDefault(); edit(selected); }
+    else if (k === 'Enter' || k === 'F2' || k === 'e' || k === 'E') { e.preventDefault(); focusBox(selected); }
     else if (k === 'a' || k === 'A' || k === '+' || k === '=') { e.preventDefault(); add(selected, 'bottom'); }
     else if (k === 's' || k === 'S') { e.preventDefault(); addSibling(selected); }
     else if (k === 'c' || k === 'C') { e.preventDefault(); share(); }
-    else if (k === 'Delete' || k === 'Backspace') { e.preventDefault(); remove(selected); }
+    else if (k === 'Delete' || k === 'Backspace') { e.preventDefault(); remove(selected, e.shiftKey); }
     else if (k === 'm' || k === 'M') { e.preventDefault(); startMove(selected); }
-    else if (k === 'w' || k === 'W') { e.preventDefault(); toggleFold(); }
+    else if (k === 'w' || k === 'W') { e.preventDefault(); if (e.shiftKey) toggleBoxFold(selected); else toggleFold(); }
     else if (k === '[' || k === ']') {
       e.preventDefault();
       const i = pages.findIndex(p => p.id === current);
@@ -482,16 +888,30 @@ export default function App() {
     return () => window.removeEventListener('keydown', h);
   }, []);
 
+  // While lines are dragged near the top or bottom edge, the map scrolls by itself
+  const onCanvasDragOver = e => {
+    if (!dragging.current || !rf.current) return;
+    const b = e.currentTarget.getBoundingClientRect();
+    let dy = 0;
+    if (e.clientY < b.top + 50) dy = 18; else if (e.clientY > b.bottom - 50) dy = -18;
+    if (!dy) return;
+    const v = rf.current.getViewport();
+    rf.current.setViewport({ x: v.x, y: v.y + dy, zoom: v.zoom });
+  };
+
   // Callbacks given to the boxes keep the same identity forever, and a box object is only rebuilt when
   // something about it really changed: this keeps React Flow from re-reading every box on every keystroke
   const api = useRef({});
-  api.current = { rename, endEdit, add, addSibling, remove, startMove, reorder, pick, measure, follow: keepVisible,
-    lastIntent: () => intent.current, report: setDbg };
+  api.current = { edit: editRows, endEdit, add, addSibling, remove, startMove, reorder, pick, measure, followCaret, focusDone,
+    focusRow: fr, toggleBoxFold, paste, clearRows, rowDown, rowClick, rowEnter, rowDragStart, dragEnd, setDrop, rowDrop,
+    dragging: () => dragging.current, lastIntent: () => intent.current, report: setDbg };
   const stable = useMemo(() => {
     const w = name => (...args) => api.current[name](...args);
-    return { rename: w('rename'), endEdit: w('endEdit'), add: w('add'), addSibling: w('addSibling'), remove: w('remove'),
-      startMove: w('startMove'), reorder: w('reorder'), pick: w('pick'), measure: w('measure'), follow: w('follow'), lastIntent: w('lastIntent'),
-      report: w('report'), select: setSelected };
+    const out = { select: setSelected };
+    ['edit', 'endEdit', 'add', 'addSibling', 'remove', 'startMove', 'reorder', 'pick', 'measure', 'followCaret', 'focusDone', 'focusRow',
+      'toggleBoxFold', 'paste', 'clearRows', 'rowDown', 'rowClick', 'rowEnter', 'rowDragStart', 'dragEnd', 'setDrop', 'rowDrop',
+      'dragging', 'lastIntent', 'report'].forEach(n => { out[n] = w(n); });
+    return out;
   }, []);
   const sibs = useMemo(() => groupItems(items), [items]);
   const nodeCache = useRef(new Map());
@@ -499,9 +919,14 @@ export default function App() {
     const pos = positions[i.id];
     const sib = sibs.get(i.parent) || [];
     const k = sib.findIndex(x => x.id === i.id);
-    const flags = { top: i.parent === null, selected: selected === i.id, focusMe: focusId === i.id,
-      dim: !!(invalid && invalid.has(i.id)), moving: !!moving, fold,
-      canUp: k > 0, canDown: k >= 0 && k < sib.length - 1 };
+    const flags = { top: i.parent === null, selected: selected === i.id,
+      dim: !!(invalid && invalid.has(i.id)), moving: !!moving,
+      fold: i.fold === undefined ? fold : i.fold,
+      canUp: k > 0, canDown: k >= 0 && k < sib.length - 1,
+      canPaste: selected === i.id && !!clip,
+      selRows: rowSel.filter(r => r.startsWith(i.id + '|')).map(r => splitKey(r).i).sort((a, b) => a - b),
+      drop: dropAt && dropAt.box === i.id ? dropAt : null,
+      focusReq: focusReq && focusReq.box === i.id ? focusReq : null };
     const sig = JSON.stringify([i.text, flags, pos.x, pos.y]);
     const hit = nodeCache.current.get(i.id);
     if (hit && hit.sig === sig) return hit.node;
@@ -530,27 +955,26 @@ export default function App() {
       .bar button:disabled{opacity:.35;cursor:default}
       .bar .hint{font-size:11.5px;color:#d9730d;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;flex:1}
 
-      /* Page numbers */
+      /* Page numbers: all grey, the current page only has a light grey chip */
       .tab .tx{margin-left:5px;width:14px;height:14px;border-radius:4px;display:inline-flex;align-items:center;justify-content:center;opacity:.6;font-size:13px;line-height:1}
       .tab .tx:hover{opacity:1;color:#eb5757;background:rgba(235,87,87,.12)}
-      /* Compact page switcher: ‹ 3/5 › + , the full list opens in a small popup only when asked */
       .bar .pager{display:flex;align-items:center;gap:1px;flex:none}
       .bar .pager button{border-color:transparent;background:transparent}
       .bar .arrow{width:20px;padding:0;font-size:13px}
-      .bar .pagelabel{min-width:30px;padding:0 6px;font-variant-numeric:tabular-nums;color:rgba(55,53,47,.8)}
-      .bar .pagelabel .of{opacity:.45;margin-left:1px}
+      .bar .pagelabel{min-width:30px;padding:0 6px;font-variant-numeric:tabular-nums;color:rgba(55,53,47,.5)}
+      .bar .pagelabel .of{opacity:.7;margin-left:1px}
       .bar .pagelabel.open{background:var(--hover)}
       .bar .spacer{flex:1;min-width:0}
       .pagemenu{position:absolute;left:8px;bottom:44px;max-width:calc(100% - 16px);z-index:30;display:flex;flex-wrap:wrap;gap:3px;padding:5px;background:#fff;border-radius:10px;box-shadow:rgba(15,15,15,.05) 0 0 0 1px,rgba(15,15,15,.1) 0 3px 6px,rgba(15,15,15,.2) 0 9px 24px}
-      .pagemenu .tab{height:22px;min-width:24px;padding:0 8px;border:0;border-radius:6px;background:transparent;color:rgba(55,53,47,.55);font-family:inherit;font-size:11.5px;font-weight:500;cursor:pointer;display:flex;align-items:center;justify-content:center;font-variant-numeric:tabular-nums}
+      .pagemenu .tab{height:22px;min-width:24px;padding:0 8px;border:0;border-radius:6px;background:transparent;color:rgba(55,53,47,.5);font-family:inherit;font-size:11.5px;font-weight:500;cursor:pointer;display:flex;align-items:center;justify-content:center;font-variant-numeric:tabular-nums}
       .pagemenu .tab:hover{background:var(--hover)}
-      .pagemenu .tab.on{background:var(--hover);color:rgba(55,53,47,.85)}
+      .pagemenu .tab.on{background:var(--hover);color:rgba(55,53,47,.5)}
       .bar .tabadd{width:22px;padding:0;font-size:14px;flex:none;color:var(--ink2);border-color:transparent;background:transparent}
       .tabinput{width:60px;height:22px;flex:none;border:1px solid var(--blue);box-shadow:0 0 0 2px rgba(35,131,226,.2);border-radius:7px;padding:0 7px;font-family:inherit;font-size:11.5px;outline:none;color:var(--ink)}
 
       /* Help and copy fallback */
       .help{position:absolute;left:8px;right:8px;top:8px;max-height:calc(100% - 16px);overflow:auto;z-index:20;background:#fff;border-radius:10px;padding:10px 12px;font-size:12.5px;line-height:1.85;color:var(--ink);box-shadow:rgba(15,15,15,.05) 0 0 0 1px,rgba(15,15,15,.1) 0 3px 6px,rgba(15,15,15,.2) 0 9px 24px}
-      .help b{display:inline-block;min-width:100px;font-weight:600;color:var(--ink2)}
+      .help b{display:inline-block;min-width:112px;font-weight:600;color:var(--ink2)}
       .help .dbg{margin-top:6px;padding-top:6px;border-top:1px solid var(--soft);font-size:11px;color:var(--ink3);line-height:1.4}
       .share{padding:8px;background:#fff;border-top:1px solid var(--soft);display:flex;gap:6px;flex-wrap:wrap;align-items:flex-start}
       .share .sharehint{width:100%;font-size:11.5px;color:var(--ink3)}
@@ -565,29 +989,42 @@ export default function App() {
       .branch.selected{border-color:var(--blue);box-shadow:0 0 0 1px var(--blue),0 1px 2px rgba(15,15,15,.05)}
       .branch.dim{opacity:.35}
       .moving .branch:not(.dim):hover{border-color:#d9730d;box-shadow:0 0 0 1px #d9730d;cursor:pointer}
-      .branch textarea{display:block;width:100%;border:0;padding:0;margin:0;resize:none;overflow:hidden;background:transparent;text-align:left;outline:none;color:var(--ink);caret-color:var(--ink);font:500 15px/1.45 ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;word-break:break-word;user-select:text;-webkit-user-select:text;cursor:text}
-      .branch.root textarea{font-weight:600}
-      .branch textarea::placeholder{color:var(--ink3)}
-      .branch textarea::selection{background:rgba(35,131,226,.25)}
+      .clamp{position:relative}
+      .dots{position:absolute;right:0;bottom:0;padding-left:26px;font-size:15px;line-height:1.45;font-weight:600;color:var(--ink2);background:linear-gradient(to right,rgba(255,255,255,0),#fff 60%);pointer-events:none}
+      .branch.root .dots{background:linear-gradient(to right,rgba(247,246,243,0),#f7f6f3 60%)}
+
+      /* Lines inside a box: plain lines and bullet points */
+      .row{position:relative;display:flex;align-items:flex-start;border-radius:5px}
+      .row.b{padding-left:15px}
+      .row .g{position:absolute;left:-12px;top:0;width:12px;height:21.75px;border-radius:4px;cursor:pointer}
+      .row.b .g{left:0;width:15px;display:flex;align-items:center;justify-content:center}
+      .row.b .g::before{content:'';width:5px;height:5px;border-radius:50%;background:var(--ink2)}
+      .row .g:hover{background:var(--hover)}
+      .row .g[draggable=true]{cursor:grab}
+      .row.sel{background:rgba(35,131,226,.14)}
+      .row.drop-before{box-shadow:inset 0 2px 0 var(--blue)}
+      .row.drop-after{box-shadow:inset 0 -2px 0 var(--blue)}
+      .row textarea{display:block;flex:1;min-width:0;width:100%;border:0;padding:0;margin:0;resize:none;overflow:hidden;background:transparent;text-align:left;outline:none;color:var(--ink);caret-color:var(--ink);font:500 15px/1.45 ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;word-break:break-word;user-select:text;-webkit-user-select:text;cursor:text}
+      .branch.root .row:first-child textarea{font-weight:600}
+      .row textarea::placeholder{color:var(--ink3)}
+      .row textarea::selection{background:rgba(35,131,226,.25)}
+
       .plus{position:absolute;right:-10px;bottom:-11px;width:22px;height:22px;border-radius:7px;border:1px solid var(--line);background:#fff;color:var(--ink2);cursor:pointer;font-size:15px;line-height:1;padding:0;display:flex;align-items:center;justify-content:center;opacity:.55;box-shadow:0 1px 2px rgba(15,15,15,.08);transition:opacity .12s,background .1s}
       .branch:hover .plus,.branch.selected .plus{opacity:1}
       .plus:hover{background:var(--hover);color:var(--ink)}
-      .tools{position:absolute;right:8px;top:-16px;display:flex;gap:2px;z-index:5;background:#fff;border:1px solid var(--line);border-radius:8px;padding:2px;box-shadow:rgba(15,15,15,.1) 0 2px 6px}
-      .tools button{height:20px;padding:0 7px;border-radius:6px;border:0;background:transparent;color:var(--ink2);cursor:pointer;font-family:inherit;font-size:11.5px;font-weight:500;line-height:1;white-space:nowrap}
+      .tools{position:absolute;right:6px;top:-16px;display:flex;gap:2px;z-index:5;background:#fff;border:1px solid var(--line);border-radius:8px;padding:2px;box-shadow:rgba(15,15,15,.1) 0 2px 6px}
+      .tools button{height:20px;padding:0 7px;border-radius:6px;border:0;background:transparent;color:var(--ink2);cursor:pointer;font-family:inherit;font-size:11.5px;font-weight:500;line-height:1;white-space:nowrap;display:flex;align-items:center;justify-content:center}
       .tools button:hover{background:var(--hover)}
       .tools .del{width:20px;padding:0;color:var(--ink2)}
       .tools .del:hover{background:rgba(235,87,87,.12);color:#eb5757}
-      .txt{position:relative}
-      .txt.clipped::after{content:'';position:absolute;left:0;right:0;bottom:0;height:18px;pointer-events:none;background:linear-gradient(to bottom,rgba(255,255,255,0),#fff)}
-      .branch.root .txt.clipped::after{background:linear-gradient(to bottom,rgba(247,246,243,0),#f7f6f3)}
       .tools .sq{width:20px;padding:0}
       .tools button:disabled{opacity:.3;cursor:default}
       .tools button:disabled:hover{background:transparent}
       .bar .iconbtn{width:22px;padding:0;display:flex;align-items:center;justify-content:center}
-      .bar .iconbtn.on{background:var(--hover);color:rgba(55,53,47,.9)}
+      .bar .iconbtn.on{background:var(--hover);color:rgba(55,53,47,.7)}
 
-      /* Zoom controls: same pill as the Notion toolbar, hidden until the mouse is over it */
-      .app .react-flow__controls{display:flex;flex-direction:row;gap:1px;padding:2px;background:#fff;border:1px solid var(--line);border-radius:8px;box-shadow:rgba(15,15,15,.1) 0 2px 6px;margin:0 0 6px 12px;opacity:0;transition:opacity .15s ease}
+      /* Zoom controls: same pill as the Notion toolbar, hidden until the mouse is over it. The + is on the right. */
+      .app .react-flow__controls{display:flex;flex-direction:row-reverse;gap:1px;padding:2px;background:#fff;border:1px solid var(--line);border-radius:8px;box-shadow:rgba(15,15,15,.1) 0 2px 6px;margin:0 0 6px 12px;opacity:0;transition:opacity .15s ease}
       .app .react-flow__controls::before{content:'';position:absolute;inset:-12px;z-index:-1;pointer-events:auto} /* bigger invisible hover zone so it is easy to find */
       .app .react-flow__controls:hover,.app .react-flow__controls:focus-within{opacity:1}
       @media (hover:none){.app .react-flow__controls{opacity:1}} /* touch screens have no hover */
@@ -596,10 +1033,11 @@ export default function App() {
       .app .react-flow__controls-button:disabled{opacity:.35;cursor:default;background:transparent}
       .app .react-flow__controls-button svg{width:10px;height:10px;max-width:10px;max-height:10px;fill:currentColor}
     `}</style>
-    <div className="canvas" onScrollCapture={stopScroll}>
+    <div className="canvas" onScrollCapture={stopScroll} onDragOver={onCanvasDragOver}>
       <ReactFlow key={current} nodes={nodes} edges={edges} nodeTypes={TYPES}
         defaultViewport={{ x: 6, y: 42, zoom: 1 }} minZoom={0.3} maxZoom={1.6}
         onInit={inst => { rf.current = inst; }}
+        onPaneClick={() => clearRows()}
         nodesDraggable={false} nodesConnectable={false} disableKeyboardA11y deleteKeyCode={null}
         panOnScroll={active} preventScrolling={active} panOnScrollSpeed={1} zoomOnScroll={false}
         zoomOnDoubleClick={false} panOnDrag proOptions={{ hideAttribution: true }}>
@@ -611,13 +1049,19 @@ export default function App() {
         <div><b>A or +</b>add a sub-branch</div>
         <div><b>S</b>add a box at the same level</div>
         <div><b>Enter or E</b>write in the box</div>
-        <div><b>Esc</b>stop writing</div>
-        <div><b>Ctrl+A</b>select all the text of the box</div>
+        <div><b>Enter (writing)</b>new bullet point (Shift+Enter: new line without bullet)</div>
+        <div><b>- or * + space</b>turn a line into a bullet point</div>
+        <div><b>Esc</b>stop writing / unselect lines</div>
+        <div><b>Ctrl+A</b>select the line's text, again: select all lines of the box</div>
+        <div><b>Click a line's dot</b>select a line (Shift: range, Ctrl: add; or hold and sweep)</div>
+        <div><b>Drag selected</b>move the selected lines inside or to another box</div>
+        <div><b>Alt+↑ ↓</b>move the selected line(s) up / down in their box</div>
+        <div><b>Ctrl+C / X / V</b>copy / cut / paste lines, or a whole branch (works between pages)</div>
         <div><b>C</b>copy this page as a text tree</div>
         <div><b>M</b>change the parent (then Enter on the new one)</div>
         <div><b>Shift+↑ ↓</b>move the box up / down among its siblings</div>
-        <div><b>W</b>fold / unfold long text in all boxes</div>
-        <div><b>Del</b>delete the branch</div>
+        <div><b>W / Shift+W</b>fold long text: all boxes / only the selected box</div>
+        <div><b>Del</b>delete the box (its sub-branches move up). Shift+Del: with them</div>
         <div><b>[ and ]</b>previous / next page</div>
         <div><b>Ctrl+Z / Ctrl+Y</b>undo / redo</div>
         <div><b>?</b>show or hide this help</div>
@@ -658,7 +1102,7 @@ export default function App() {
           <button className="tabadd" title="New page" onClick={newPage}>+</button>
         </div>
         <span className="spacer" />
-        <button className={'iconbtn' + (fold ? ' on' : '')} title="Fold long text: show only the first lines of each box (W)" onClick={toggleFold}>
+        <button className={'iconbtn' + (fold ? ' on' : '')} title="Fold long text in all boxes: show only the first lines (W)" onClick={toggleFold}>
           <svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M1.5 3h9M1.5 6h9M1.5 9h5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" /></svg>
         </button>
         <button title="Copy this page as a text tree (C)" onClick={share}>{copied ? 'Copied ✓' : 'Copy'}</button>
