@@ -387,6 +387,8 @@ export default function App() {
   const [shareText, setShareText] = useState(null); // shown only if the clipboard is blocked
   const [copied, setCopied] = useState(false);
   const [renaming, setRenaming] = useState(null);
+  const [closedPage, setClosedPage] = useState(null); // safety net after closing a page: shows an Undo chip for a few seconds
+  const menuTimer = useRef(null);
   const [draft, setDraft] = useState('');
   // The map only catches the mouse wheel after a click on it (otherwise the Notion page scrolls normally)
   const [active, setActive] = useState(() => typeof document !== 'undefined' && document.hasFocus());
@@ -805,7 +807,15 @@ export default function App() {
     const nextCurrent = id === current ? rest[Math.max(0, idx - 1)].id : current;
     if (nextCurrent !== current) resetView();
     setStore({ pages: rest, current: nextCurrent });
+    setPageMenu(false);
+    setClosedPage({ name: labelOf(pages[idx], idx), at: Date.now() });
   };
+  useEffect(() => {
+    if (!closedPage) return;
+    const t = setTimeout(() => setClosedPage(null), 8000);
+    return () => clearTimeout(t);
+  }, [closedPage]);
+  const undoClose = () => { setClosedPage(null); undo(); };
   const finishRename = id => {
     // an empty or purely numeric name goes back to the automatic number
     const typed = draft.trim();
@@ -976,7 +986,7 @@ export default function App() {
       .bar .hint{font-size:11.5px;color:#d9730d;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;flex:1}
 
       /* Page numbers: all grey, the current page only has a light grey chip */
-      .tab .tx{margin-left:5px;width:14px;height:14px;border-radius:4px;display:inline-flex;align-items:center;justify-content:center;opacity:.6;font-size:13px;line-height:1}
+      .tab .tx{position:absolute;right:3px;top:4px;width:14px;height:14px;border-radius:4px;display:inline-flex;align-items:center;justify-content:center;opacity:.6;font-size:13px;line-height:1}
       .tab .tx:hover{opacity:1;color:#eb5757;background:rgba(235,87,87,.12)}
       .bar .pager{display:flex;align-items:center;gap:1px;flex:none}
       .bar .pager button{border-color:transparent;background:transparent}
@@ -985,9 +995,15 @@ export default function App() {
       .bar .pagelabel .of{opacity:.7;margin-left:1px}
       .bar .pagelabel.open{background:var(--hover)}
       .bar .spacer{flex:1;min-width:0}
+      .undotoast{position:absolute;left:8px;right:8px;bottom:44px;z-index:40;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;background:#37352f;color:#fff;font-size:12px;border-radius:8px;box-shadow:rgba(15,15,15,.2) 0 6px 16px}
+      .undotoast span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+      .undotoast button{flex:none;height:22px;padding:0 8px;border:0;border-radius:5px;background:rgba(255,255,255,.16);color:#fff;font-size:12px;cursor:pointer}
+      .undotoast button:hover{background:rgba(255,255,255,.28)}
       .pagemenu{position:absolute;left:8px;bottom:44px;max-width:calc(100% - 16px);z-index:30;display:flex;flex-wrap:wrap;gap:3px;padding:5px;background:#fff;border-radius:10px;box-shadow:rgba(15,15,15,.05) 0 0 0 1px,rgba(15,15,15,.1) 0 3px 6px,rgba(15,15,15,.2) 0 9px 24px}
       .pagemenu .tab{height:22px;min-width:24px;padding:0 8px;border:0;border-radius:6px;background:transparent;color:rgba(55,53,47,.5);font-family:inherit;font-size:11.5px;font-weight:500;cursor:pointer;display:flex;align-items:center;justify-content:center;font-variant-numeric:tabular-nums}
       .pagemenu .tab:hover{background:var(--hover)}
+      .pagemenu .tab.closepage{margin-left:auto;color:rgba(55,53,47,.45)}
+      .pagemenu .tab.closepage:hover{color:#eb5757;background:rgba(235,87,87,.1)}
       .pagemenu .tab.on{background:var(--hover);color:rgba(55,53,47,.5)}
       .bar .tabadd{width:22px;padding:0;font-size:14px;flex:none;color:var(--ink2);border-color:transparent;background:transparent}
       .tabinput{width:60px;height:22px;flex:none;border:1px solid var(--blue);box-shadow:0 0 0 2px rgba(35,131,226,.2);border-radius:7px;padding:0 7px;font-family:inherit;font-size:11.5px;outline:none;color:var(--ink)}
@@ -1093,17 +1109,18 @@ export default function App() {
       <textarea readOnly value={shareText} onFocus={e => e.target.select()} />
       <button onClick={() => setShareText(null)}>Close</button>
     </div>}
+    {closedPage && <div className="undotoast"><span>Page “{closedPage.name}” closed</span><button onClick={undoClose}>↶ Undo (Ctrl+Z)</button></div>}
     {pageMenu && !moving && <div className="pagemenu">
       {pages.map((p, idx) => renaming === p.id
         ? <input key={p.id} className="tabinput" autoFocus maxLength={14} value={draft}
             onChange={e => setDraft(e.target.value)} onBlur={() => finishRename(p.id)}
             onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }} />
         : <button key={p.id} className={'tab' + (p.id === current ? ' on' : '')} title="Open page (double-click to rename)"
-            onClick={() => { switchPage(p.id); setPageMenu(false); }} onDoubleClick={() => { setRenaming(p.id); setDraft(labelOf(p, idx)); }}>
+            onClick={() => { switchPage(p.id); clearTimeout(menuTimer.current); menuTimer.current = setTimeout(() => setPageMenu(false), 320); }}
+            onDoubleClick={() => { clearTimeout(menuTimer.current); setRenaming(p.id); setDraft(labelOf(p, idx)); }}>
             {labelOf(p, idx)}
-            {p.id === current && pages.length > 1 && <span className="tx" title="Delete this page"
-              onClick={e => { e.stopPropagation(); deletePage(p.id); }}>×</span>}
           </button>)}
+      {pages.length > 1 && <button className="tab closepage" title="Close the current page (you can undo with Ctrl+Z)" onClick={() => deletePage(current)}>× Close this page</button>}
     </div>}
     <div className="bar">
       {moving ? <>
