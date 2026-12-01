@@ -1,5 +1,6 @@
 // @ts-nocheck
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { ReactFlow, Background, Controls, Handle, Position } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 
@@ -162,7 +163,22 @@ function Branch({ id, data }) {
   };
   const follow = ta => requestAnimationFrame(() => data.followCaret(ta));
 
-  const edit = (nr, row, pos) => { stopWatch(); data.edit(id, nr, { structural: true, focus: { row, pos } }); };
+  // Puts the text cursor in a line of this box right now (no waiting for the next screen update, so fast typing never lands in the wrong line)
+  const focusRowNow = (row, pos) => {
+    const ta = box.current && box.current.querySelectorAll('.row textarea')[row];
+    if (!ta) return false;
+    ta.focus({ preventScroll: true });
+    const p = Math.min(pos, ta.value.length);
+    ta.setSelectionRange(p, p);
+    last.current = { el: ta, caret: [p, p] };
+    follow(ta);
+    return true;
+  };
+  const edit = (nr, row, pos) => {
+    stopWatch();
+    flushSync(() => data.edit(id, nr, { structural: true }));
+    if (!focusRowNow(row, pos)) data.focusRow(id, row, pos);
+  };
   const onChange = (e, i) => {
     const ta = e.target, cur = rows[i];
     const v = ta.value.replace(/\r?\n/g, ' ');
@@ -194,10 +210,10 @@ function Branch({ id, data }) {
       const multi = ta.scrollHeight > 21.75 * 1.6; // a wrapped row: the arrows first move inside it
       if (k === 'ArrowUp') {
         if (i === 0 || (multi && s > 0)) return;
-        e.preventDefault(); stopWatch(); data.focusRow(id, i - 1, Math.min(s, rows[i - 1].t.length));
+        e.preventDefault(); stopWatch(); focusRowNow(i - 1, Math.min(s, rows[i - 1].t.length));
       } else {
         if (i === rows.length - 1 || (multi && s < ta.value.length)) return;
-        e.preventDefault(); stopWatch(); data.focusRow(id, i + 1, Math.min(s, rows[i + 1].t.length));
+        e.preventDefault(); stopWatch(); focusRowNow(i + 1, Math.min(s, rows[i + 1].t.length));
       }
     }
   };
@@ -487,7 +503,8 @@ export default function App() {
 
   const fr = (box, row, pos) => setFocusReq({ box, row, pos, seq: ++focusSeq.current });
   const focusDone = seq => setFocusReq(f => (f && f.seq === seq ? null : f));
-  const clearRows = () => setRowSel(s => (s.length ? [] : s));
+  const swept = useRef(0); // a sweep ends with a click on the box itself: it must not clear what was just selected
+  const clearRows = () => { if (Date.now() - swept.current < 400) return; setRowSel(s => (s.length ? [] : s)); };
   // Writes new lines into a box. structural = Enter / merge / paste (own undo step); otherwise normal typing (one undo step per typing session)
   const editRows = (id, nextRows, opts = {}) => {
     const text = joinRows(nextRows);
@@ -626,6 +643,7 @@ export default function App() {
     if (!s || s.box !== box) return;
     const lo = Math.min(s.anchor, i), hi = Math.max(s.anchor, i);
     const range = []; for (let n = lo; n <= hi; n++) range.push(keyOf(box, n));
+    if (range.length > 1) swept.current = Date.now();
     setRowSel(range);
   };
   const rowDragStart = (box, i, e, rowEl) => {
@@ -945,7 +963,9 @@ export default function App() {
       .app{--ink:#37352f;--ink2:rgba(55,53,47,.65);--ink3:rgba(55,53,47,.4);--line:rgba(55,53,47,.16);--soft:rgba(55,53,47,.09);--hover:rgba(55,53,47,.08);--blue:#2383e2;--gray:#f7f6f3;
         position:relative;height:100vh;height:100dvh;display:flex;flex-direction:column;background:#fff;color:var(--ink);user-select:none;-webkit-user-select:none}
       .canvas{flex:1;min-height:0;position:relative}
-      .react-flow__node{outline:none!important}
+      /* React Flow hides a box for a moment each time it re-measures it, and a hidden text field loses the text cursor
+         (this was the "I have to click again to keep writing" problem). The boxes are never hidden now. */
+      .react-flow__node{outline:none!important;visibility:visible!important}
 
       /* Bottom bar */
       .bar{padding:4px 12px 12px;background:#fff;border-top:1px solid var(--soft);display:flex;flex-wrap:nowrap;align-items:center;gap:4px;overflow:hidden}
@@ -1038,7 +1058,7 @@ export default function App() {
         defaultViewport={{ x: 6, y: 42, zoom: 1 }} minZoom={0.3} maxZoom={1.6}
         onInit={inst => { rf.current = inst; }}
         onPaneClick={() => clearRows()}
-        nodesDraggable={false} nodesConnectable={false} disableKeyboardA11y deleteKeyCode={null}
+        nodesDraggable={false} nodesConnectable={false} disableKeyboardA11y deleteKeyCode={null} selectionKeyCode={null} multiSelectionKeyCode={null} selectionOnDrag={false}
         panOnScroll={active} preventScrolling={active} panOnScrollSpeed={1} zoomOnScroll={false}
         zoomOnDoubleClick={false} panOnDrag proOptions={{ hideAttribution: true }}>
         <Background gap={24} size={1.3} color="#e6e5e1" /><Controls showInteractive={false} orientation="horizontal" />
