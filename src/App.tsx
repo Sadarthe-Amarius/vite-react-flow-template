@@ -1,6 +1,6 @@
 // @ts-nocheck
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-// BranchLab v1.2
+// BranchLab v1.3
 import { flushSync } from 'react-dom';
 import { ReactFlow, Background, Controls, Handle, Position } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
@@ -10,7 +10,7 @@ const OLD_KEY = 'branchlab-notion-v2'; // single-page storage of earlier version
 // Without ?m the default map is used, exactly as before, so nothing already saved is touched.
 const MAP = (() => { try { return (new URLSearchParams(window.location.search).get('m') || '').replace(/[^\w-]/g, '').slice(0, 64); } catch { return ''; } })();
 const KEY = MAP ? 'branchlab-pages-v1:' + MAP : 'branchlab-pages-v1';
-const VERSION = '1.2';
+const VERSION = '1.3';
 const FOLD_KEY = 'branchlab-fold';
 const CLIP_KEY = 'branchlab-clip-v1'; // shared by every map and page of this browser, so copy / paste works between pages
 const makeStart = () => [
@@ -141,6 +141,17 @@ function Branch({ id, data }) {
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
+  // A box left unfolded because the whole embed lost the focus folds again at the next click / return inside the embed, unless you are back in this box
+  useEffect(() => {
+    if (!editing) return;
+    const chk = () => setTimeout(() => {
+      if (!document.hasFocus() || (box.current && box.current.contains(document.activeElement))) return;
+      setEditing(false); setCurRow(null); data.endEdit();
+    }, 80);
+    window.addEventListener('pointerdown', chk, true);
+    window.addEventListener('focus', chk);
+    return () => { window.removeEventListener('pointerdown', chk, true); window.removeEventListener('focus', chk); };
+  }, [editing]);
   // Measures the real height of the box so boxes never overlap
   useEffect(() => {
     const el = box.current;
@@ -254,7 +265,14 @@ function Branch({ id, data }) {
   return <div ref={box} className={cls}
     onClick={e => { if (!e.nativeEvent.__g) data.clearRows(); data.pick(id); }}
     onFocusCapture={() => setEditing(true)}
-    onBlurCapture={e => { if (e.relatedTarget && box.current && box.current.contains(e.relatedTarget)) return; setEditing(false); setCurRow(null); data.endEdit(); }}
+    onBlurCapture={e => { if (e.relatedTarget && box.current && box.current.contains(e.relatedTarget)) return;
+      // If the focus left the whole embed (Notion, another tab) the box stays unfolded, so the view does not jump. The check waits a moment because
+      // the browser only reports the lost focus slightly after the blur.
+      setTimeout(() => {
+        if (!document.hasFocus()) return;
+        if (box.current && box.current.contains(document.activeElement)) return;
+        setEditing(false); setCurRow(null); data.endEdit();
+      }, 80); }}
     onDragOver={e => { if (!data.dragging()) return; e.preventDefault(); data.setDrop(id, rows.length - 1, true); }}
     onDrop={e => { if (!data.dragging()) return; e.preventDefault(); data.rowDrop(id, rows.length - 1, true); }}>
     <Handle type="target" position={Position.Left} style={{ opacity: 0, top: 24 }} />
@@ -415,7 +433,8 @@ export default function App() {
   const { pages, current } = store;
   const page = pages.find(p => p.id === current) || pages[0];
   const items = page.items;
-  const [selected, setSelected] = useState('root');
+  const [selected, setSelected] = useState(null); // no box is selected until you click one
+  const [away, setAway] = useState(false); // mouse outside the embed: the little bars around the box hide
   const [focusId, setFocusId] = useState(null);
   const [focusReq, setFocusReq] = useState(null); // asks one line to take the text cursor { box, row, pos, seq }
   const focusSeq = useRef(0);
@@ -444,6 +463,12 @@ export default function App() {
   const sweep = useRef(null); // line selection by holding the mouse down and sweeping over lines
   const dragging = useRef(false);
 
+  useEffect(() => {
+    const el = document.documentElement;
+    const out = () => setAway(true), inn = () => setAway(false);
+    el.addEventListener('mouseleave', out); el.addEventListener('mouseenter', inn); el.addEventListener('mousemove', inn);
+    return () => { el.removeEventListener('mouseleave', out); el.removeEventListener('mouseenter', inn); el.removeEventListener('mousemove', inn); };
+  }, []);
   useEffect(() => {
     const on = () => setActive(true);
     const off = () => setActive(false);
@@ -518,12 +543,12 @@ export default function App() {
     future.current = [];
     bump(n => n + 1);
   };
-  const resetView = () => { setHeights({}); setSelected('root'); setFocusId(null); setFocusReq(null); setMoving(null); setLinking(null); setRowSel([]); setDropAt(null); typing.current = null; };
+  const resetView = () => { setHeights({}); setSelected(null); setFocusId(null); setFocusReq(null); setMoving(null); setLinking(null); setRowSel([]); setDropAt(null); typing.current = null; };
   const restore = snap => {
     if (snap.current !== storeRef.current.current) resetView();
     storeRef.current = snap; setStore(snap); typing.current = null; setFocusId(null); setFocusReq(null); setMoving(null); setLinking(null); setRowSel([]);
     const snapItems = (snap.pages.find(p => p.id === snap.current) || { items: [] }).items;
-    setSelected(s => snapItems.some(i => i.id === s) ? s : 'root'); bump(n => n + 1);
+    setSelected(s => snapItems.some(i => i.id === s) ? s : null); bump(n => n + 1);
   };
   const undo = () => {
     if (!past.current.length) return;
@@ -958,7 +983,7 @@ export default function App() {
   const go = (d, wrap) => {
     if (!order.length) return;
     let i = order.indexOf(selected);
-    if (i < 0) i = 0;
+    if (i < 0) { choose(order[d < 0 ? order.length - 1 : 0]); return; } // nothing selected yet: start from the first (or last) box
     i += d;
     i = wrap ? (i + order.length) % order.length : Math.max(0, Math.min(order.length - 1, i));
     choose(order[i]);
@@ -971,6 +996,7 @@ export default function App() {
     const t = e.target;
     const typingNow = !!t && (t.tagName === 'TEXTAREA' || t.tagName === 'INPUT');
     const k = e.key;
+    const curSel = items.find(i => i.id === selected);
     if (e.ctrlKey || e.metaKey) {
       const kk = k.toLowerCase();
       if (kk === 'a') { // select all: only the text, never the interface around it
@@ -994,9 +1020,9 @@ export default function App() {
       }
       if (kk === 'z' && !e.shiftKey) { e.preventDefault(); undo(); }
       else if (kk === 'y' || (kk === 'z' && e.shiftKey)) { e.preventDefault(); redo(); }
-      else if (!typingNow && kk === 'c') { e.preventDefault(); if (rowSel.length) copyRows(false); else copyBranch(selected, false); }
-      else if (!typingNow && kk === 'x') { e.preventDefault(); if (rowSel.length) copyRows(true); else copyBranch(selected, true); }
-      else if (!typingNow && kk === 'v') { e.preventDefault(); paste(selected); }
+      else if (!typingNow && kk === 'c') { e.preventDefault(); if (rowSel.length) copyRows(false); else if (curSel) copyBranch(selected, false); }
+      else if (!typingNow && kk === 'x') { e.preventDefault(); if (rowSel.length) copyRows(true); else if (curSel) copyBranch(selected, true); }
+      else if (!typingNow && kk === 'v') { e.preventDefault(); if (curSel) paste(selected); }
       return;
     }
     if (e.altKey) {
@@ -1010,12 +1036,16 @@ export default function App() {
       else if (rowSel.length && !typingNow) setRowSel([]);
       else if (typingNow) { intent.current = Date.now(); t.blur(); }
       else if (help) setHelp(false);
+      else setSelected(null);
       return;
     }
     if (k === 'Tab') { e.preventDefault(); if (typingNow) { intent.current = Date.now(); t.blur(); } go(e.shiftKey ? -1 : 1, true); return; }
     if (typingNow) return;
     if (rowSel.length && (k === 'Delete' || k === 'Backspace')) { e.preventDefault(); deleteRows(); return; }
-    const cur = items.find(i => i.id === selected);
+    const cur = curSel;
+    if (!cur && ['Enter', 'F2', 'e', 'E', 'a', 'A', '+', '=', 's', 'S', 'Delete', 'Backspace', 'm', 'M', 'l', 'L'].includes(k)) return; // these need a selected box
+    if (!cur && k === 'W' && e.shiftKey) return;
+    if (!cur && k.startsWith('Arrow')) { e.preventDefault(); if (order.length) choose(order[k === 'ArrowUp' ? order.length - 1 : 0]); return; }
     if (k === 'ArrowDown') { e.preventDefault(); if (e.shiftKey) reorder(selected, 1); else go(1); }
     else if (k === 'ArrowUp') { e.preventDefault(); if (e.shiftKey) reorder(selected, -1); else go(-1); }
     else if (k === 'ArrowLeft') { e.preventDefault(); if (cur && cur.parent) choose(cur.parent); }
@@ -1105,7 +1135,7 @@ export default function App() {
     return [...tree, ...extra];
   }, [items, positions, selected]);
 
-  return <div className={'app' + (active ? ' active' : '') + (moving || linking ? ' moving' : '')}>
+  return <div className={'app' + (active ? ' active' : '') + (moving || linking ? ' moving' : '') + (away ? ' away' : '')}>
     <style>{`
       *{box-sizing:border-box} html,body,#root{width:100%;height:100%;margin:0}
       body{font-family:ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;-webkit-font-smoothing:antialiased}
@@ -1196,6 +1226,7 @@ export default function App() {
       .tools button:hover{background:var(--hover)}
       .tools .del{width:20px;padding:0;color:var(--ink2)}
       .tools .del:hover{background:rgba(235,87,87,.12);color:#eb5757}
+      .app.away .tools,.app.away .fmt{display:none}
       .tools .sq{width:20px;padding:0}
       .tools .sq.on{color:var(--blue)}
       .branch.linkto{border-style:dashed;border-color:var(--blue);box-shadow:0 0 0 1px var(--blue)}
@@ -1233,7 +1264,7 @@ export default function App() {
       <ReactFlow key={current} nodes={nodes} edges={edges} nodeTypes={TYPES}
         defaultViewport={{ x: 6, y: 42, zoom: 1 }} minZoom={0.3} maxZoom={1.6}
         onInit={inst => { rf.current = inst; }}
-        onPaneClick={() => clearRows()}
+        onPaneClick={() => { clearRows(); setSelected(null); setFocusId(null); if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); }}
         nodesDraggable={false} nodesConnectable={false} disableKeyboardA11y deleteKeyCode={null} selectionKeyCode={null} multiSelectionKeyCode={null} selectionOnDrag={false}
         panOnScroll={active} preventScrolling={active} panOnScrollSpeed={1} zoomOnScroll={false}
         zoomOnDoubleClick={false} panOnDrag proOptions={{ hideAttribution: true }}>
@@ -1247,7 +1278,7 @@ export default function App() {
         <div><b>Enter or E</b>write in the box</div>
         <div><b>Enter (writing)</b>new bullet point (Shift+Enter: new line without bullet)</div>
         <div><b>- or * + space</b>turn a line into a bullet point</div>
-        <div><b>Esc</b>stop writing / unselect lines</div>
+        <div><b>Esc</b>stop writing / unselect lines / unselect the box (click on empty space does the same)</div>
         <div><b>Ctrl+A</b>select the line's text, again: select all lines of the box</div>
         <div><b>Click a line's dot</b>select a line (Shift: range, Ctrl: add; or hold and sweep)</div>
         <div><b>Drag selected</b>move the selected lines inside or to another box</div>
