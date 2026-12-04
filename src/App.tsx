@@ -1,6 +1,6 @@
 // @ts-nocheck
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-// BranchLab v1.5
+// BranchLab v1.2
 import { flushSync } from 'react-dom';
 import { ReactFlow, Background, Controls, Handle, Position } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
@@ -10,46 +10,8 @@ const OLD_KEY = 'branchlab-notion-v2'; // single-page storage of earlier version
 // Without ?m the default map is used, exactly as before, so nothing already saved is touched.
 const MAP = (() => { try { return (new URLSearchParams(window.location.search).get('m') || '').replace(/[^\w-]/g, '').slice(0, 64); } catch { return ''; } })();
 const KEY = MAP ? 'branchlab-pages-v1:' + MAP : 'branchlab-pages-v1';
-const VERSION = '1.5';
+const VERSION = '1.2';
 const FOLD_KEY = 'branchlab-fold';
-// ---------- Maps and sync (v1.4) ----------
-// Every map is one localStorage entry. With a sync code every map is also kept online (api/sync.mjs, Upstash Redis) so every computer sees them.
-const PFX = 'branchlab-pages-v1';
-const SYNC_KEY = 'branchlab-sync-code';
-const keyFor = m => (m ? PFX + ':' + m : PFX);
-const tsKeyFor = m => 'branchlab-ts-v1' + (m ? ':' + m : ''); // when this map was last changed on this computer (or last received)
-const getCode = () => { try { return localStorage.getItem(SYNC_KEY) || ''; } catch { return ''; } };
-const readStore = m => { try { const v = JSON.parse(localStorage.getItem(keyFor(m))); return v && Array.isArray(v.pages) ? v : null; } catch { return null; } };
-const localMaps = () => {
-  const out = [];
-  try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k === PFX) out.push(''); else if (k && k.startsWith(PFX + ':')) out.push(k.slice(PFX.length + 1)); } } catch {}
-  return out;
-};
-// A map nobody changed yet (the start boxes): it never overwrites anything online
-const isDefaultStore = st => { try { return st.pages.length === 1 && JSON.stringify(st.pages[0].items) === JSON.stringify(makeStart()); } catch { return false; } };
-const mapTitle = (st, m) => {
-  if (st && typeof st.title === 'string' && st.title.trim()) return st.title.trim();
-  try {
-    const root = st.pages[0].items.find(i => i.id === 'root');
-    const r = parseRows(root.text).find(x => x.t.trim());
-    if (r) return r.t.trim().slice(0, 40);
-  } catch {}
-  return m ? 'Map ' + m.slice(0, 6) : 'Main map';
-};
-const cleanStore = st => {
-  try {
-    if (!st || !Array.isArray(st.pages)) return null;
-    const pages = normPages(st.pages.filter(p => p && p.id && validItems(p.items)));
-    if (!pages.length) return null;
-    return { pages, current: pages.some(p => p.id === st.current) ? st.current : pages[0].id, title: typeof st.title === 'string' ? st.title : '' };
-  } catch { return null; }
-};
-const callApi = async (body, keepalive) => {
-  const r = await fetch('/api/sync', { method: 'POST', keepalive: !!keepalive, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: getCode(), ...body }) });
-  let j = {}; try { j = await r.json(); } catch {}
-  if (!r.ok) { const e = new Error(j.error || 'http ' + r.status); e.status = r.status; throw e; }
-  return j;
-};
 const CLIP_KEY = 'branchlab-clip-v1'; // shared by every map and page of this browser, so copy / paste works between pages
 const makeStart = () => [
   { id: 'root', parent: null, side: 'bottom', text: 'My main decision' },
@@ -71,7 +33,7 @@ function load() {
   try {
     const raw = JSON.parse(localStorage.getItem(KEY));
     const pages = raw && Array.isArray(raw.pages) ? normPages(raw.pages.filter(p => p && p.id && validItems(p.items))) : [];
-    if (pages.length) return { pages, current: pages.some(p => p.id === raw.current) ? raw.current : pages[0].id, title: typeof raw.title === 'string' ? raw.title : '' };
+    if (pages.length) return { pages, current: pages.some(p => p.id === raw.current) ? raw.current : pages[0].id };
   } catch {}
   try { // first launch of the multi-page version: the old single map becomes page 1 (default map only)
     if (MAP) throw 0;
@@ -95,18 +57,10 @@ function descendants(items, id) {
 // ---------- Lines inside a box ----------
 // The text of a box is stored as plain lines. A line starting with "• " is a bullet point (so old maps keep working as they are).
 const BUL = '• ';
-// A line can also carry a format (whole line): a prefix like "¦bu¦" before the bullet. b bold, i italic, u underline, s strike,
-// and one colour: r red, o orange, g green, l blue. Old maps have no prefix, so they are read exactly as before.
-const FMT_ORDER = 'biusrogl';
-const COLORS = 'rogl';
-const FMT_RE = /^¦([biusrogl]+)¦/;
-const fmtStr = set => FMT_ORDER.split('').filter(c => set.has(c)).join('');
-const parseRows = text => String(text == null ? '' : text).split('\n').map(l0 => {
-  const m = FMT_RE.exec(l0), f = m ? m[1] : '', l = m ? l0.slice(m[0].length) : l0;
-  return l.startsWith(BUL) ? { b: true, t: l.slice(BUL.length), f } : l === '•' ? { b: true, t: '', f } : { b: false, t: l, f };
-});
-const joinRows = rows => rows.map(r => (r.f ? '¦' + r.f + '¦' : '') + (r.b ? BUL : '') + r.t).join('\n');
-const rowsText = rows => rows.map(r => (r.b ? BUL : '') + r.t).join('\n'); // plain text for the clipboard: no format
+const parseRows = text => String(text == null ? '' : text).split('\n').map(l =>
+  l.startsWith(BUL) ? { b: true, t: l.slice(BUL.length) } : l === '•' ? { b: true, t: '' } : { b: false, t: l });
+const joinRows = rows => rows.map(r => (r.b ? BUL : '') + r.t).join('\n');
+const rowsText = rows => rows.map(r => (r.b ? BUL : '') + r.t).join('\n');
 const keyOf = (box, i) => box + '|' + i;
 const splitKey = k => { const p = k.lastIndexOf('|'); return { box: k.slice(0, p), i: +k.slice(p + 1) }; };
 
@@ -142,7 +96,7 @@ function Area({ value, reqSeq, reqPos, onFocusDone, ...rest }) {
     a.style.height = a.scrollHeight + 'px';
     for (let p = a; p; p = p.parentElement) { if (p.scrollTop) p.scrollTop = 0; if (p.scrollLeft) p.scrollLeft = 0; }
   };
-  useLayoutEffect(() => { fit(); }, [value, rest.className]);
+  useLayoutEffect(() => { fit(); }, [value]);
   useEffect(() => {
     if (!reqSeq) return;
     const a = ref.current;
@@ -163,7 +117,6 @@ function Branch({ id, data }) {
   const last = useRef({ el: null, caret: null });
   const [clipped, setClipped] = useState(false);
   const [editing, setEditing] = useState(false);
-  const [curRow, setCurRow] = useState(null); // line that has the text cursor (used to show which formats are on)
   const rows = useMemo(() => parseRows(data.text), [data.text]);
   const folded = !!data.fold && !editing; // clicking into a box always shows all of it while you write
   const selSet = new Set(data.selRows || []);
@@ -179,17 +132,6 @@ function Branch({ id, data }) {
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
-  // A box left unfolded because the whole embed lost the focus folds again at the next click / return inside the embed, unless you are back in this box
-  useEffect(() => {
-    if (!editing) return;
-    const chk = () => setTimeout(() => {
-      if (!document.hasFocus() || (box.current && box.current.contains(document.activeElement))) return;
-      setEditing(false); setCurRow(null); data.endEdit();
-    }, 80);
-    window.addEventListener('pointerdown', chk, true);
-    window.addEventListener('focus', chk);
-    return () => { window.removeEventListener('pointerdown', chk, true); window.removeEventListener('focus', chk); };
-  }, [editing]);
   // Measures the real height of the box so boxes never overlap
   useEffect(() => {
     const el = box.current;
@@ -243,7 +185,7 @@ function Branch({ id, data }) {
     const ta = e.target, cur = rows[i];
     const v = ta.value.replace(/\r?\n/g, ' ');
     if (!cur.b && /^[-*] /.test(v) && !/^[-*] /.test(cur.t)) { // typing "- " or "* " starts a bullet, like in Notion
-      const nr = rows.slice(); nr[i] = { b: true, t: v.slice(2), f: cur.f }; edit(nr, i, 0); return;
+      const nr = rows.slice(); nr[i] = { b: true, t: v.slice(2) }; edit(nr, i, 0); return;
     }
     const nr = rows.slice(); nr[i] = { ...cur, t: v };
     watch(ta);
@@ -256,10 +198,10 @@ function Branch({ id, data }) {
     const plain = !e.ctrlKey && !e.metaKey && !e.altKey;
     if (k === 'Enter' && plain) { // Enter = new bullet point, like in Notion (Shift+Enter = new line without bullet)
       e.preventDefault();
-      if (cur.b && cur.t === '') { const nr = rows.slice(); nr[i] = { b: false, t: '', f: cur.f }; edit(nr, i, 0); return; } // empty bullet + Enter leaves the list
+      if (cur.b && cur.t === '') { const nr = rows.slice(); nr[i] = { b: false, t: '' }; edit(nr, i, 0); return; } // empty bullet + Enter leaves the list
       const nr = rows.slice();
       nr[i] = { ...cur, t: ta.value.slice(0, s) };
-      nr.splice(i + 1, 0, { b: !e.shiftKey, t: ta.value.slice(en), f: cur.f });
+      nr.splice(i + 1, 0, { b: !e.shiftKey, t: ta.value.slice(en) });
       edit(nr, i + 1, 0);
     } else if (k === 'Backspace' && s === 0 && en === 0 && plain) {
       if (cur.b) { e.preventDefault(); const nr = rows.slice(); nr[i] = { ...cur, b: false }; edit(nr, i, 0); }
@@ -282,11 +224,11 @@ function Branch({ id, data }) {
     if (!/\n/.test(txt)) return;
     e.preventDefault();
     const ta = e.currentTarget, cur = rows[i];
-    const lines = txt.replace(/\r/g, '').split('\n').map(l => l.replace(/\s+$/, '')).map(l => ({ b: /^\s*[•\-*]\s/.test(l), t: l.replace(/^\s*[•\-*]\s+/, ''), f: cur.f }));
+    const lines = txt.replace(/\r/g, '').split('\n').map(l => l.replace(/\s+$/, '')).map(l => ({ b: /^\s*[•\-*]\s/.test(l), t: l.replace(/^\s*[•\-*]\s+/, '') }));
     const before = ta.value.slice(0, ta.selectionStart), after = ta.value.slice(ta.selectionEnd);
     const nr = rows.slice();
     nr[i] = { ...cur, t: before + lines[0].t };
-    const tail = lines.slice(1).map(l => ({ b: true, t: l.t, f: cur.f }));
+    const tail = lines.slice(1).map(l => ({ b: true, t: l.t }));
     const endLen = tail[tail.length - 1].t.length;
     tail[tail.length - 1].t += after;
     nr.splice(i + 1, 0, ...tail);
@@ -294,23 +236,11 @@ function Branch({ id, data }) {
   };
 
   const dropCls = i => data.drop && data.drop.idx === i ? (data.drop.after ? ' drop-after' : ' drop-before') : '';
-  const cls = 'branch' + (data.top ? ' root' : '') + (data.selected ? ' selected' : '') + (data.dim ? ' dim' : '') + (data.linkTo ? ' linkto' : '');
-  // Which formats are on for the lines a format button would change (selected lines, else the line you write in, else the whole box)
-  const targetIdx = selSet.size ? Array.from(selSet) : (editing && curRow != null && curRow < rows.length) ? [curRow] : rows.map((_, i) => i);
-  const fmtOn = flag => targetIdx.length > 0 && targetIdx.every(i => rows[i] && (rows[i].f || '').includes(flag));
-  const fmtBtn = (flag, label, title, extra) => <button key={flag} className={'fm' + (fmtOn(flag) ? ' on' : '') + (extra ? ' ' + extra : '')} title={title}
-    onClick={e => { e.stopPropagation(); data.format(flag); }}>{label}</button>;
+  const cls = 'branch' + (data.top ? ' root' : '') + (data.selected ? ' selected' : '') + (data.dim ? ' dim' : '');
   return <div ref={box} className={cls}
     onClick={e => { if (!e.nativeEvent.__g) data.clearRows(); data.pick(id); }}
     onFocusCapture={() => setEditing(true)}
-    onBlurCapture={e => { if (e.relatedTarget && box.current && box.current.contains(e.relatedTarget)) return;
-      // If the focus left the whole embed (Notion, another tab) the box stays unfolded, so the view does not jump. The check waits a moment because
-      // the browser only reports the lost focus slightly after the blur.
-      setTimeout(() => {
-        if (!document.hasFocus()) return;
-        if (box.current && box.current.contains(document.activeElement)) return;
-        setEditing(false); setCurRow(null); data.endEdit();
-      }, 80); }}
+    onBlurCapture={e => { if (e.relatedTarget && box.current && box.current.contains(e.relatedTarget)) return; setEditing(false); data.endEdit(); }}
     onDragOver={e => { if (!data.dragging()) return; e.preventDefault(); data.setDrop(id, rows.length - 1, true); }}
     onDrop={e => { if (!data.dragging()) return; e.preventDefault(); data.rowDrop(id, rows.length - 1, true); }}>
     <Handle type="target" position={Position.Left} style={{ opacity: 0, top: 24 }} />
@@ -328,12 +258,12 @@ function Branch({ id, data }) {
               onClick={e => { e.nativeEvent.__g = true; data.rowClick(id, i, e); }}
               onDragStart={e => { data.rowDragStart(id, i, e, e.currentTarget.closest('.row')); }}
               onDragEnd={() => data.dragEnd()} />
-            <Area className={'nodrag nopan' + (r.f ? ' ' + r.f.split('').map(c => 'f' + c).join(' ') : '')} value={r.t} spellCheck={false} aria-label="Branch text" placeholder={i === 0 ? 'Write your idea...' : ''}
+            <Area className="nodrag nopan" value={r.t} spellCheck={false} aria-label="Branch text" placeholder={i === 0 ? 'Write your idea...' : ''}
               reqSeq={mine ? fr.seq : 0} reqPos={mine ? fr.pos : null}
               onFocusDone={(a, seq) => { data.focusDone(seq); last.current = { el: a, caret: [a.selectionStart, a.selectionEnd] }; follow(a); }}
               onChange={e => onChange(e, i)} onKeyDown={e => onKey(e, i)} onPaste={e => onPaste(e, i)}
               onSelect={e => { last.current.caret = [e.target.selectionStart, e.target.selectionEnd]; }}
-              onFocus={() => { data.select(id); setCurRow(i); }} />
+              onFocus={() => data.select(id)} />
           </div>;
         })}
       </div>
@@ -346,27 +276,10 @@ function Branch({ id, data }) {
         <svg width="11" height="11" viewBox="0 0 12 12" fill="none"><path d="M1.5 3h9M1.5 6h9M1.5 9h5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" /></svg>
       </button>
       {id !== 'root' && <button title="Change the parent of this branch (M)" onClick={e => { e.stopPropagation(); data.startMove(id); }}>Move</button>}
-      {id !== 'root' && <button className={'sq' + (data.nLinks ? ' on' : '')} title={'Connect this box to one more parent (L)' + (data.nLinks ? ' - ' + data.nLinks + ' extra connection(s)' : '')}
-        onClick={e => { e.stopPropagation(); data.startLink(id); }}>
-        <svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M5 7a2.5 2.5 0 0 0 3.5 0l2-2A2.5 2.5 0 0 0 7 1.5l-.6.6M7 5a2.5 2.5 0 0 0-3.5 0l-2 2A2.5 2.5 0 0 0 5 10.5l.6-.6" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" /></svg>
-      </button>}
       <button title="Add a box at the same level (S)" onClick={e => { e.stopPropagation(); data.addSibling(id); }}>+ Sibling</button>
       {data.canPaste && <button title="Paste here what you copied (Ctrl+V)" onClick={e => { e.stopPropagation(); data.paste(id); }}>Paste</button>}
       {id !== 'root' && <button className="del" title="Delete this box: its sub-branches move up to its parent (Shift+click: delete them too)"
         onClick={e => { e.stopPropagation(); data.remove(id, e.shiftKey); }}>✕</button>}
-    </div>}
-    {data.selected && !data.moving && <div className="fmt nodrag nopan" onMouseDown={e => e.preventDefault()}>
-      {fmtBtn('b', 'B', 'Bold (Ctrl+B)', 'fb')}
-      {fmtBtn('i', 'I', 'Italic (Ctrl+I)', 'fi')}
-      {fmtBtn('u', 'U', 'Underline (Ctrl+U)', 'fu')}
-      {fmtBtn('s', 'S', 'Strikethrough (Ctrl+Shift+X)', 'fs')}
-      <span className="sep" />
-      {fmtBtn('r', '', 'Red text', 'dot cr')}
-      {fmtBtn('o', '', 'Orange text', 'dot co')}
-      {fmtBtn('g', '', 'Green text', 'dot cg')}
-      {fmtBtn('l', '', 'Blue text', 'dot cl')}
-      <span className="sep" />
-      <button className="fm clr" title="Remove all formatting from these lines" onClick={e => { e.stopPropagation(); data.format('clear'); }}>Clear</button>
     </div>}
     <button className="plus nodrag nopan" title="Add a sub-branch (A)"
       onClick={e => { e.stopPropagation(); data.add(id, 'bottom'); }}>+</button>
@@ -398,8 +311,6 @@ function setSiblingOrder(list, orderIds) {
 // The whole page as a plain text tree (no instructions: the structure alone tells the story)
 function toOutline(items) {
   const groups = groupItems(items);
-  const titleOf = it => { const r = parseRows(it.text).find(x => x.t.trim()); return r ? r.t.trim() : '(empty)'; };
-  const byId = new Map(items.map(i => [i.id, i]));
   const lines = [];
   const seen = new Set();
   const walk = (item, prefix, last, top) => {
@@ -407,8 +318,7 @@ function toOutline(items) {
     seen.add(item.id);
     const rows = parseRows(item.text).filter((r, i) => i === 0 || r.t.trim());
     const title = (rows[0] && rows[0].t.trim()) || '(empty)';
-    const also = (item.links || []).map(l => byId.get(l)).filter(Boolean).map(titleOf);
-    lines.push((top ? title : prefix + (last ? '└─ ' : '├─ ') + title) + (also.length ? '  (also under: ' + also.join(' / ') + ')' : ''));
+    lines.push(top ? title : prefix + (last ? '└─ ' : '├─ ') + title);
     const kids = groups.get(item.id) || [];
     const next = top ? '' : prefix + (last ? '   ' : '│  ');
     for (const r of rows.slice(1)) lines.push(next + '   ' + (r.b ? '• ' : '') + r.t.trim());
@@ -417,15 +327,6 @@ function toOutline(items) {
   (groups.get(null) || []).forEach((top, i) => { if (i) lines.push(''); walk(top, '', true, true); });
   return lines.join('\n');
 }
-
-// Removes extra connections that point to deleted boxes (they move up to the deleted box's own parent, like its sub-branches do)
-const dropLinks = (gone, upTo) => i => {
-  if (!i.links || !i.links.some(l => gone.has(l))) return i;
-  const keep = i.links.filter(l => !gone.has(l));
-  if (upTo && i.parent !== upTo && !keep.includes(upTo)) keep.push(upTo);
-  const { links: _l, ...rest } = i;
-  return keep.length ? { ...rest, links: keep } : rest;
-};
 
 const copyText = async text => {
   try { await navigator.clipboard.writeText(text); return true; } catch {}
@@ -471,14 +372,12 @@ export default function App() {
   const { pages, current } = store;
   const page = pages.find(p => p.id === current) || pages[0];
   const items = page.items;
-  const [selected, setSelected] = useState(null); // no box is selected until you click one
-  const [away, setAway] = useState(false); // mouse outside the embed: the little bars around the box hide
+  const [selected, setSelected] = useState('root');
   const [focusId, setFocusId] = useState(null);
   const [focusReq, setFocusReq] = useState(null); // asks one line to take the text cursor { box, row, pos, seq }
   const focusSeq = useRef(0);
   const [heights, setHeights] = useState({});
   const [moving, setMoving] = useState(null); // box being moved
-  const [linking, setLinking] = useState(null); // box that is being connected to extra parents
   const [rowSel, setRowSel] = useState([]); // selected lines: ["boxId|index", ...]
   const [dropAt, setDropAt] = useState(null); // where dragged lines would land { box, idx, after }
   const [clip, setClip] = useState(readClip);
@@ -490,6 +389,15 @@ export default function App() {
   const [shareText, setShareText] = useState(null); // shown only if the clipboard is blocked
   const [copied, setCopied] = useState(false);
   const [renaming, setRenaming] = useState(null);
+  useEffect(() => { // always the light look, even when the system, Notion or the browser is in dark mode (Windows and Mac looked different otherwise)
+    try {
+      document.documentElement.style.colorScheme = 'only light';
+      let m = document.querySelector('meta[name="color-scheme"]');
+      if (!m) { m = document.createElement('meta'); m.name = 'color-scheme'; document.head.appendChild(m); }
+      m.content = 'only light';
+    } catch {}
+  }, []);
+  const [xfer, setXfer] = useState(null); // transfer panel: { mode: 'export' | 'import', text, msg }
   const [closedPage, setClosedPage] = useState(null); // safety net after closing a page: shows an Undo chip for a few seconds
   const menuTimer = useRef(null);
   const [draft, setDraft] = useState('');
@@ -501,12 +409,6 @@ export default function App() {
   const sweep = useRef(null); // line selection by holding the mouse down and sweeping over lines
   const dragging = useRef(false);
 
-  useEffect(() => {
-    const el = document.documentElement;
-    const out = () => setAway(true), inn = () => setAway(false);
-    el.addEventListener('mouseleave', out); el.addEventListener('mouseenter', inn); el.addEventListener('mousemove', inn);
-    return () => { el.removeEventListener('mouseleave', out); el.removeEventListener('mouseenter', inn); el.removeEventListener('mousemove', inn); };
-  }, []);
   useEffect(() => {
     const on = () => setActive(true);
     const off = () => setActive(false);
@@ -543,7 +445,7 @@ export default function App() {
     const wrap = document.querySelector('.canvas');
     if (!el || !wrap) return;
     const a = el.getBoundingClientRect(), b = wrap.getBoundingClientRect();
-    const m = 40, mt = 56; // m: room under a box for its format bar; mt: extra room at the top for the toolbar Notion shows over the embed
+    const m = 16, mt = 56; // mt: extra room at the top for the toolbar Notion shows over the embed
     let dx = 0, dy = 0;
     if (a.bottom > b.bottom - m) dy = (b.bottom - m) - a.bottom;
     if (a.top + dy < b.top + mt) dy = (b.top + mt) - a.top;
@@ -581,12 +483,12 @@ export default function App() {
     future.current = [];
     bump(n => n + 1);
   };
-  const resetView = () => { setHeights({}); setSelected(null); setFocusId(null); setFocusReq(null); setMoving(null); setLinking(null); setRowSel([]); setDropAt(null); typing.current = null; };
+  const resetView = () => { setHeights({}); setSelected('root'); setFocusId(null); setFocusReq(null); setMoving(null); setRowSel([]); setDropAt(null); typing.current = null; };
   const restore = snap => {
     if (snap.current !== storeRef.current.current) resetView();
-    storeRef.current = snap; setStore(snap); typing.current = null; setFocusId(null); setFocusReq(null); setMoving(null); setLinking(null); setRowSel([]);
+    storeRef.current = snap; setStore(snap); typing.current = null; setFocusId(null); setFocusReq(null); setMoving(null); setRowSel([]);
     const snapItems = (snap.pages.find(p => p.id === snap.current) || { items: [] }).items;
-    setSelected(s => snapItems.some(i => i.id === s) ? s : null); bump(n => n + 1);
+    setSelected(s => snapItems.some(i => i.id === s) ? s : 'root'); bump(n => n + 1);
   };
   const undo = () => {
     if (!past.current.length) return;
@@ -597,156 +499,7 @@ export default function App() {
     past.current.push(storeRef.current); restore(future.current.pop());
   };
 
-  // ---------- Save, and keep every computer in step ----------
-  const lastJson = useRef(null); if (lastJson.current === null) lastJson.current = JSON.stringify(store);
-  const pushTimer = useRef(null), dirty = useRef(false), ready = useRef(false), syncing = useRef(false), lastPull = useRef(0), remoteMaps = useRef([]);
-  const [syncState, setSyncState] = useState(getCode() ? 'busy' : 'off'); // off | busy | ok | nosrv | err
-  const [maps, setMaps] = useState([]);
-  const [syncOpen, setSyncOpen] = useState(false);
-  const [codeDraft, setCodeDraft] = useState('');
-  const [renamingMap, setRenamingMap] = useState(false);
-  const [draftMap, setDraftMap] = useState('');
-  const errState = e => (e && e.status === 501 ? 'nosrv' : 'err');
-
-  const refreshMaps = remote => {
-    if (remote) remoteMaps.current = remote;
-    const by = new Map();
-    for (const x of remoteMaps.current) by.set(x.m, { m: x.m, title: x.title || (x.m ? 'Map ' + x.m.slice(0, 6) : 'Main map') });
-    for (const m of localMaps()) {
-      const st = readStore(m);
-      if (!st) continue;
-      if (m !== MAP && isDefaultStore(st) && !(+localStorage.getItem(tsKeyFor(m)))) { if (!by.has(m)) continue; }
-      else by.set(m, { m, title: mapTitle(st, m) });
-    }
-    by.set(MAP, { m: MAP, title: mapTitle(storeRef.current, MAP) });
-    setMaps(Array.from(by.values()).sort((a, b) => (a.m === MAP ? -1 : b.m === MAP ? 1 : a.title.localeCompare(b.title))));
-  };
-  // Replaces what is on screen by a store that came from the server
-  const applyRemote = st => {
-    past.current = []; future.current = []; resetView();
-    lastJson.current = JSON.stringify(st); storeRef.current = st; setStore(st); bump(n => n + 1);
-  };
-  const push = async keepalive => {
-    if (!getCode()) return;
-    clearTimeout(pushTimer.current);
-    if (!dirty.current) return;
-    if (!ready.current) { pushTimer.current = setTimeout(() => push(), 1500); return; }
-    dirty.current = false;
-    const st = storeRef.current, ts = +localStorage.getItem(tsKeyFor(MAP)) || Date.now();
-    setSyncState('busy');
-    try {
-      const r = await callApi({ action: 'put', map: MAP, store: st, ts, title: mapTitle(st, MAP) }, keepalive);
-      if (r.stale) { const c = cleanStore(r.remote && r.remote.store); if (c) { try { localStorage.setItem(tsKeyFor(MAP), String(r.remote.ts)); } catch {} applyRemote(c); } }
-      setSyncState('ok'); refreshMaps();
-    } catch (e) { dirty.current = true; setSyncState(errState(e)); }
-  };
-  // Compares one map here and online: the newest wins (the replaced copy is kept in branchlab-bak-v1:<map>)
-  const reconcile = async m => {
-    const key = keyFor(m), tkey = tsKeyFor(m);
-    const local = readStore(m), lts = +localStorage.getItem(tkey) || 0;
-    const untouched = (!local || isDefaultStore(local)) && lts === 0;
-    const r = await callApi({ action: 'get', map: m });
-    const sendLocal = async () => {
-      const ts = lts || Date.now();
-      try { localStorage.setItem(tkey, String(ts)); } catch {}
-      await callApi({ action: 'put', map: m, store: local, ts, title: mapTitle(local, m) });
-    };
-    if (!r.found) { if (untouched) return 'same'; await sendLocal(); return 'pushed'; }
-    if (untouched || r.ts > lts) {
-      const st = cleanStore(r.store);
-      if (!st) return 'same';
-      if (local && !untouched) { try { localStorage.setItem('branchlab-bak-v1:' + (m || '_default'), JSON.stringify(local)); } catch {} }
-      try { localStorage.setItem(tkey, String(r.ts)); } catch {}
-      if (m === MAP) applyRemote(st); else { try { localStorage.setItem(key, JSON.stringify(st)); } catch {} }
-      return 'pulled';
-    }
-    if (lts > r.ts) { await sendLocal(); return 'pushed'; }
-    return 'same';
-  };
-  const syncAll = async () => {
-    if (!getCode() || syncing.current) return;
-    syncing.current = true; setSyncState('busy');
-    try {
-      const rl = await callApi({ action: 'list' });
-      const names = [MAP, ...Array.from(new Set([...localMaps(), ...(rl.maps || []).map(x => x.m)])).filter(x => x !== MAP)];
-      for (const m of names) { try { await reconcile(m); } catch (e) { if (m === MAP) throw e; } }
-      const rl2 = await callApi({ action: 'list' });
-      setSyncState('ok'); refreshMaps(rl2.maps || []);
-    } catch (e) { setSyncState(errState(e)); }
-    finally { ready.current = true; syncing.current = false; }
-  };
-  const pullCurrent = async () => {
-    const act = document.activeElement;
-    if (!getCode() || dirty.current || !ready.current || syncing.current || Date.now() - lastPull.current < 4000) return;
-    if (act && act.matches && act.matches('.row textarea')) return; // never replace the page under your cursor
-    lastPull.current = Date.now();
-    try { await reconcile(MAP); setSyncState('ok'); } catch (e) { setSyncState(errState(e)); }
-  };
-  const saveCode = () => {
-    const c = codeDraft.trim();
-    if (c.length < 6) return;
-    try { localStorage.setItem(SYNC_KEY, c); } catch {}
-    setCodeDraft(''); ready.current = false; syncing.current = false; syncAll();
-  };
-  const turnOff = () => { try { localStorage.removeItem(SYNC_KEY); } catch {} setSyncState('off'); };
-  const goMap = async m => {
-    await Promise.race([push(), new Promise(r => setTimeout(r, 1500))]);
-    const u = new URL(window.location.href);
-    if (m) u.searchParams.set('m', m); else u.searchParams.delete('m');
-    window.location.href = u.toString();
-  };
-  const newMap = () => goMap('m' + Math.random().toString(36).slice(2, 10));
-  const finishMapRename = () => { const t = draftMap.trim().slice(0, 40); setStore(s => ({ ...s, title: t })); setRenamingMap(false); };
-  const exportAll = async () => {
-    const list = localMaps().map(m => ({ m, ts: +localStorage.getItem(tsKeyFor(m)) || 0, store: readStore(m) })).filter(x => x.store && (x.m === MAP || !isDefaultStore(x.store)));
-    const text = JSON.stringify({ app: 'BranchLab', version: VERSION, exported: new Date().toISOString(), maps: list }, null, 1);
-    // Notion's frame often blocks downloads, so the text is also shown (and copied) here: paste it in a file, or straight into Import on the other computer
-    setJsonText(text); setImportOpen(false); setSyncMsg((await copyText(text)) ? 'Copied to the clipboard.' : 'Click the text, Ctrl+A, Ctrl+C.');
-    const blob = new Blob([text], { type: 'application/json' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob); a.download = 'branchlab-backup-' + new Date().toISOString().slice(0, 10) + '.json';
-    document.body.appendChild(a); a.click(); document.body.removeChild(a);
-    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
-  };
-  const importFile = async file => { try { await importText(await file.text()); } catch { setSyncMsg('This file could not be read.'); } };
-  const importText = async text => {
-    try {
-      const data = JSON.parse(text);
-      const list = (data && Array.isArray(data.maps) ? data.maps : []).map(x => ({ m: String(x.m || '').replace(/[^\w-]/g, '').slice(0, 64), st: cleanStore(x.store) })).filter(x => x.st);
-      if (!list.length) { setSyncMsg('This file has no map.'); return; }
-      for (const x of list) {
-        const old = readStore(x.m);
-        if (old && !isDefaultStore(old)) { try { localStorage.setItem('branchlab-bak-v1:' + (x.m || '_default'), JSON.stringify(old)); } catch {} }
-        localStorage.setItem(keyFor(x.m), JSON.stringify(x.st)); localStorage.setItem(tsKeyFor(x.m), String(Date.now()));
-      }
-      window.location.reload();
-    } catch { setSyncMsg('This text could not be read. Paste everything the export gave.'); }
-  };
-  const [syncMsg, setSyncMsg] = useState('');
-  const [jsonText, setJsonText] = useState(null); // export text shown in the Sync box
-  const [importOpen, setImportOpen] = useState(false);
-  const [importDraft, setImportDraft] = useState('');
-
-  useEffect(() => {
-    const j = JSON.stringify(store);
-    try { localStorage.setItem(KEY, j); } catch {}
-    if (j === lastJson.current) return; // nothing changed by you (first start, or a copy that just came from another computer)
-    lastJson.current = j;
-    const ts = Date.now();
-    try { localStorage.setItem(tsKeyFor(MAP), String(ts)); } catch {}
-    dirty.current = true;
-    if (getCode()) { clearTimeout(pushTimer.current); pushTimer.current = setTimeout(() => push(), 1200); }
-  }, [store]);
-  useEffect(() => {
-    syncAll();
-    const onFocus = () => pullCurrent();
-    const onBlur = () => push();
-    const onHide = () => push(true);
-    window.addEventListener('focus', onFocus); window.addEventListener('blur', onBlur); window.addEventListener('pagehide', onHide);
-    refreshMaps();
-    return () => { window.removeEventListener('focus', onFocus); window.removeEventListener('blur', onBlur); window.removeEventListener('pagehide', onHide); };
-  }, []);
-  useEffect(() => { if (pageMenu) { setSyncOpen(false); refreshMaps(); pullCurrent(); } }, [pageMenu]);
+  useEffect(() => { try { localStorage.setItem(KEY, JSON.stringify(store)); } catch {} }, [store]);
 
   // After adding a box, the view follows it if it is not already visible
   useEffect(() => {
@@ -777,12 +530,7 @@ export default function App() {
   const endEdit = () => { typing.current = null; };
   const add = (parent, side) => { const id = crypto.randomUUID();
     commit(); typing.current = null; clearRows();
-    // a new sub-branch becomes the FIRST one among its siblings (right under its parent)
-    setItems(old => {
-      const merged = [...old, { id, parent, side, text: 'New possibility' }];
-      const kids = (groupItems(merged).get(parent) || []).map(x => x.id).filter(x => x !== id);
-      return setSiblingOrder(merged, [id, ...kids]);
-    });
+    setItems(old => [...old, { id, parent, side, text: 'New possibility' }]);
     setSelected(id); setFocusId(id); fr(id, 0, 'all'); };
   // Same level as the chosen box, placed right after it (also works for the initial box)
   const addSibling = id => {
@@ -807,7 +555,7 @@ export default function App() {
     commit(); typing.current = null; clearRows();
     if (withSub) {
       const gone = descendants(items, target);
-      setItems(old => old.filter(i => !gone.has(i.id)).map(dropLinks(gone)));
+      setItems(old => old.filter(i => !gone.has(i.id)));
       setSelected(cur.parent || 'root'); setFocusId(null);
       return;
     }
@@ -815,7 +563,7 @@ export default function App() {
     const sib = (groupItems(items).get(cur.parent) || []).map(x => x.id);
     const order = [];
     for (const x of sib) { if (x === target) kids.forEach(k => order.push(k)); else order.push(x); }
-    setItems(old => setSiblingOrder(old.filter(i => i.id !== target).map(i => (i.parent === target ? { ...i, parent: cur.parent } : i)).map(dropLinks(new Set([target]), cur.parent)), order));
+    setItems(old => setSiblingOrder(old.filter(i => i.id !== target).map(i => (i.parent === target ? { ...i, parent: cur.parent } : i)), order));
     setSelected(kids[0] || cur.parent || 'root'); setFocusId(null);
   };
   // Clears the current page only (other pages are untouched)
@@ -826,9 +574,7 @@ export default function App() {
     setItems(old => {
       const moved = old.find(i => i.id === id);
       if (!moved) return old;
-      const { links: ls, ...rest } = moved;
-      const keep = (ls || []).filter(l => l !== newParent);
-      return [...old.filter(i => i.id !== id), { ...rest, ...(keep.length ? { links: keep } : {}), parent: newParent, side: 'bottom' }];
+      return [...old.filter(i => i.id !== id), { ...moved, parent: newParent, side: 'bottom' }];
     });
     setMoving(null); setSelected(id);
     intent.current = Date.now();
@@ -861,23 +607,7 @@ export default function App() {
     if (!cur) return;
     const order = (groupItems(items).get(cur.parent) || []).map(x => x.id);
     const i = order.indexOf(id), j = i + d;
-    if (i < 0) return;
-    if (j < 0 || j >= order.length) { // at the end of its siblings: it leaves its parent and lands just before / after it
-      const P = items.find(x => x.id === cur.parent);
-      if (!P || P.parent === null) return;
-      commit(); typing.current = null;
-      setItems(old => {
-        const { links: ls, ...rest } = old.find(x => x.id === id);
-        const keep = (ls || []).filter(l => l !== P.parent);
-        const list = old.map(x => (x.id === id ? { ...rest, ...(keep.length ? { links: keep } : {}), parent: P.parent, side: 'bottom' } : x));
-        const ord = (groupItems(list).get(P.parent) || []).map(x => x.id).filter(x => x !== id);
-        const k = ord.indexOf(P.id);
-        ord.splice(d > 0 ? k + 1 : k, 0, id);
-        return setSiblingOrder(list, ord);
-      });
-      setTimeout(() => keepVisible(id), 140);
-      return;
-    }
+    if (i < 0 || j < 0 || j >= order.length) return;
     [order[i], order[j]] = [order[j], order[i]];
     commit(); typing.current = null;
     setItems(old => setSiblingOrder(old, order));
@@ -1042,8 +772,7 @@ export default function App() {
       ...i, id: map.get(i.id),
       parent: i.id === c.rootId ? parentId : (map.has(i.parent) ? map.get(i.parent) : parentId),
       side: i.id === c.rootId ? 'bottom' : i.side,
-      links: (i.links || []).filter(l => map.has(l)).map(l => map.get(l)),
-    })).map(i => (i.links.length ? i : (({ links: _l, ...r }) => r)(i)));
+    }));
     commit(); typing.current = null; clearRows();
     setItems(old => {
       const merged = [...old, ...fresh];
@@ -1058,58 +787,7 @@ export default function App() {
     if (c.kind === 'branch') pasteBranch(boxId); else pasteRows(boxId);
   };
 
-  // ---------- Extra connections: a box can hang under its main parent AND be connected to more boxes ----------
-  const startLink = id => { if (id !== 'root') { setLinking(id); setSelected(id); } };
-  const toggleLink = target => {
-    const me = items.find(i => i.id === linking);
-    if (!me || target === linking || target === me.parent || !items.some(i => i.id === target)) return;
-    commit(); typing.current = null;
-    setItems(old => old.map(i => {
-      if (i.id !== linking) return i;
-      const ls = i.links || [];
-      const next = ls.includes(target) ? ls.filter(l => l !== target) : [...ls, target];
-      const { links: _l, ...rest } = i;
-      return next.length ? { ...rest, links: next } : rest;
-    }));
-  };
-
-  // ---------- Text format (whole lines): the selected lines, else the line you write in, else every line of the selected box ----------
-  const applyFormat = flag => {
-    let targets = [];
-    if (rowSel.length) targets = selInfo().sel.map(s => [s.box, s.i]);
-    else {
-      const act = document.activeElement;
-      const node = act && act.closest && act.closest('.react-flow__node');
-      if (act && act.matches && act.matches('.row textarea') && node) {
-        const row = act.closest('.row');
-        targets = [[node.dataset.id, Array.prototype.indexOf.call(row.parentElement.children, row)]];
-      } else {
-        const it = items.find(i => i.id === selected);
-        if (it) targets = parseRows(it.text).map((_, i) => [it.id, i]);
-      }
-    }
-    if (!targets.length) return;
-    const byBox = new Map(items.map(it => [it.id, parseRows(it.text)]));
-    targets = targets.filter(([b, i]) => byBox.has(b) && byBox.get(b)[i]);
-    if (!targets.length) return;
-    const has = ([b, i]) => (byBox.get(b)[i].f || '').includes(flag);
-    const allOn = flag !== 'clear' && targets.every(has);
-    const changed = new Map();
-    for (const [b, i] of targets) {
-      const rs = changed.get(b) || byBox.get(b).map(r => ({ ...r }));
-      const set = new Set((rs[i].f || '').split('').filter(Boolean));
-      if (flag === 'clear') set.clear();
-      else if (allOn) set.delete(flag);
-      else { if (COLORS.includes(flag)) COLORS.split('').forEach(c => set.delete(c)); set.add(flag); }
-      rs[i].f = fmtStr(set);
-      changed.set(b, rs);
-    }
-    commit(); typing.current = null;
-    writeBoxes(changed);
-  };
-
   const pick = id => {
-    if (linking) { toggleLink(id); return; }
     if (moving) { if (!descendants(items, moving).has(id)) reparent(moving, id); return; }
     setSelected(id);
   };
@@ -1130,7 +808,7 @@ export default function App() {
   const newPage = () => {
     commit(); resetView();
     const id = crypto.randomUUID();
-    setStore(s => ({ ...s, pages: [...s.pages, { id, name: '', items: makeStart() }], current: id }));
+    setStore(s => ({ pages: [...s.pages, { id, name: '', items: makeStart() }], current: id }));
   };
   const deletePage = id => {
     if (pages.length <= 1) return;
@@ -1139,7 +817,7 @@ export default function App() {
     const rest = pages.filter(p => p.id !== id);
     const nextCurrent = id === current ? rest[Math.max(0, idx - 1)].id : current;
     if (nextCurrent !== current) resetView();
-    setStore(s => ({ ...s, pages: rest, current: nextCurrent }));
+    setStore({ pages: rest, current: nextCurrent });
     setPageMenu(false);
     setClosedPage({ name: labelOf(pages[idx], idx), at: Date.now() });
   };
@@ -1156,6 +834,45 @@ export default function App() {
     setStore(s => ({ ...s, pages: s.pages.map(p => p.id === id ? { ...p, name } : p) }));
     setRenaming(null);
   };
+  // Transfer between computers / browsers: all pages of this map as one block of text or a file
+  const exportText = () => JSON.stringify({ app: 'branchlab', version: VERSION, map: MAP || '', pages: storeRef.current.pages }, null, 1);
+  const openExport = () => { setHelp(false); setXfer({ mode: 'export', text: exportText(), msg: '' }); };
+  const openImport = () => { setHelp(false); setXfer({ mode: 'import', text: '', msg: '' }); };
+  const downloadExport = () => {
+    try {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([xfer.text], { type: 'application/json' }));
+      a.download = 'branchlab-' + (MAP || 'map') + '.json';
+      document.body.appendChild(a); a.click(); a.remove();
+      setXfer(x => ({ ...x, msg: 'File requested. If nothing was saved, use Copy instead.' }));
+    } catch { setXfer(x => ({ ...x, msg: 'Downloads are blocked here: use Copy instead.' })); }
+  };
+  const copyExport = async () => {
+    const ok = await copyText(xfer.text);
+    setXfer(x => ({ ...x, msg: ok ? 'Copied. Paste it on the other computer with Import.' : 'Copy is blocked here: click the text, Ctrl+A, Ctrl+C.' }));
+  };
+  const importPages = () => { // adds the pages of the pasted backup (nothing is replaced; Ctrl+Z undoes it)
+    let raw;
+    try { raw = JSON.parse(xfer.text); } catch { setXfer(x => ({ ...x, msg: 'This is not a BranchLab backup (paste the whole text).' })); return; }
+    const list = Array.isArray(raw) ? raw : raw && Array.isArray(raw.pages) ? raw.pages : [];
+    const good = normPages(list.filter(pg => pg && validItems(pg.items)).map(pg => ({ id: pg.id || crypto.randomUUID(), name: pg.name || '', items: pg.items })));
+    if (!good.length) { setXfer(x => ({ ...x, msg: 'No pages found in this text.' })); return; }
+    const have = storeRef.current.pages;
+    const same = pg => have.some(h => JSON.stringify(h.items) === JSON.stringify(pg.items));
+    const fresh = good.filter(pg => !same(pg)).map(pg => ({ ...pg, id: have.some(h => h.id === pg.id) ? crypto.randomUUID() : pg.id }));
+    if (!fresh.length) { setXfer(x => ({ ...x, msg: 'Everything in this backup is already here.' })); return; }
+    commit(); resetView();
+    setStore(st => ({ pages: [...st.pages, ...fresh], current: fresh[0].id }));
+    setXfer({ mode: 'done', text: '', msg: fresh.length + ' page' + (fresh.length > 1 ? 's' : '') + ' added (Ctrl+Z to undo).' });
+    setTimeout(() => setXfer(x => (x && x.mode === 'done' ? null : x)), 3500);
+  };
+  const importFile = e => {
+    const f = e.target.files && e.target.files[0];
+    if (!f) return;
+    const r = new FileReader();
+    r.onload = () => setXfer(x => ({ ...x, text: String(r.result || ''), msg: 'File loaded. Press Import.' }));
+    r.readAsText(f);
+  };
   const share = async () => {
     const text = toOutline(items);
     if (await copyText(text)) { setShareText(null); setCopied(true); setTimeout(() => setCopied(false), 1600); }
@@ -1170,7 +887,7 @@ export default function App() {
   const go = (d, wrap) => {
     if (!order.length) return;
     let i = order.indexOf(selected);
-    if (i < 0) { choose(order[d < 0 ? order.length - 1 : 0]); return; } // nothing selected yet: start from the first (or last) box
+    if (i < 0) i = 0;
     i += d;
     i = wrap ? (i + order.length) % order.length : Math.max(0, Math.min(order.length - 1, i));
     choose(order[i]);
@@ -1183,7 +900,6 @@ export default function App() {
     const t = e.target;
     const typingNow = !!t && (t.tagName === 'TEXTAREA' || t.tagName === 'INPUT');
     const k = e.key;
-    const curSel = items.find(i => i.id === selected);
     if (e.ctrlKey || e.metaKey) {
       const kk = k.toLowerCase();
       if (kk === 'a') { // select all: only the text, never the interface around it
@@ -1202,14 +918,11 @@ export default function App() {
         }
         return;
       }
-      if (!(t && t.tagName === 'INPUT') && (kk === 'b' || kk === 'i' || kk === 'u' || (e.shiftKey && (kk === 'x' || kk === 'h')))) { // text format
-        e.preventDefault(); applyFormat(kk === 'x' ? 's' : kk === 'h' ? 'r' : kk); return;
-      }
       if (kk === 'z' && !e.shiftKey) { e.preventDefault(); undo(); }
       else if (kk === 'y' || (kk === 'z' && e.shiftKey)) { e.preventDefault(); redo(); }
-      else if (!typingNow && kk === 'c') { e.preventDefault(); if (rowSel.length) copyRows(false); else if (curSel) copyBranch(selected, false); }
-      else if (!typingNow && kk === 'x') { e.preventDefault(); if (rowSel.length) copyRows(true); else if (curSel) copyBranch(selected, true); }
-      else if (!typingNow && kk === 'v') { e.preventDefault(); if (curSel) paste(selected); }
+      else if (!typingNow && kk === 'c') { e.preventDefault(); if (rowSel.length) copyRows(false); else copyBranch(selected, false); }
+      else if (!typingNow && kk === 'x') { e.preventDefault(); if (rowSel.length) copyRows(true); else copyBranch(selected, true); }
+      else if (!typingNow && kk === 'v') { e.preventDefault(); paste(selected); }
       return;
     }
     if (e.altKey) {
@@ -1217,35 +930,28 @@ export default function App() {
       return;
     }
     if (k === 'Escape') {
-      if (syncOpen) setSyncOpen(false);
-      else if (linking) setLinking(null);
-      else if (moving) setMoving(null);
+      if (moving) setMoving(null);
       else if (pageMenu) setPageMenu(false);
       else if (rowSel.length && !typingNow) setRowSel([]);
       else if (typingNow) { intent.current = Date.now(); t.blur(); }
       else if (help) setHelp(false);
-      else setSelected(null);
       return;
     }
     if (k === 'Tab') { e.preventDefault(); if (typingNow) { intent.current = Date.now(); t.blur(); } go(e.shiftKey ? -1 : 1, true); return; }
     if (typingNow) return;
     if (rowSel.length && (k === 'Delete' || k === 'Backspace')) { e.preventDefault(); deleteRows(); return; }
-    const cur = curSel;
-    if (!cur && ['Enter', 'F2', 'e', 'E', 'a', 'A', '+', '=', 's', 'S', 'Delete', 'Backspace', 'm', 'M', 'l', 'L'].includes(k)) return; // these need a selected box
-    if (!cur && k === 'W' && e.shiftKey) return;
-    if (!cur && k.startsWith('Arrow')) { e.preventDefault(); if (order.length) choose(order[k === 'ArrowUp' ? order.length - 1 : 0]); return; }
+    const cur = items.find(i => i.id === selected);
     if (k === 'ArrowDown') { e.preventDefault(); if (e.shiftKey) reorder(selected, 1); else go(1); }
     else if (k === 'ArrowUp') { e.preventDefault(); if (e.shiftKey) reorder(selected, -1); else go(-1); }
     else if (k === 'ArrowLeft') { e.preventDefault(); if (cur && cur.parent) choose(cur.parent); }
     else if (k === 'ArrowRight') { e.preventDefault(); const kid = order.find(id => (items.find(i => i.id === id) || {}).parent === selected); if (kid) choose(kid); }
-    else if ((moving || linking) && k === 'Enter') { e.preventDefault(); pick(selected); }
+    else if (moving && k === 'Enter') { e.preventDefault(); pick(selected); }
     else if (k === 'Enter' || k === 'F2' || k === 'e' || k === 'E') { e.preventDefault(); focusBox(selected); }
     else if (k === 'a' || k === 'A' || k === '+' || k === '=') { e.preventDefault(); add(selected, 'bottom'); }
     else if (k === 's' || k === 'S') { e.preventDefault(); addSibling(selected); }
     else if (k === 'c' || k === 'C') { e.preventDefault(); share(); }
     else if (k === 'Delete' || k === 'Backspace') { e.preventDefault(); remove(selected, e.shiftKey); }
     else if (k === 'm' || k === 'M') { e.preventDefault(); startMove(selected); }
-    else if (k === 'l' || k === 'L') { e.preventDefault(); startLink(selected); }
     else if (k === 'w' || k === 'W') { e.preventDefault(); if (e.shiftKey) toggleBoxFold(selected); else toggleFold(); }
     else if (k === '[' || k === ']') {
       e.preventDefault();
@@ -1274,30 +980,27 @@ export default function App() {
   // Callbacks given to the boxes keep the same identity forever, and a box object is only rebuilt when
   // something about it really changed: this keeps React Flow from re-reading every box on every keystroke
   const api = useRef({});
-  api.current = { startLink, format: applyFormat, edit: editRows, endEdit, add, addSibling, remove, startMove, reorder, pick, measure, followCaret, focusDone,
+  api.current = { edit: editRows, endEdit, add, addSibling, remove, startMove, reorder, pick, measure, followCaret, focusDone,
     focusRow: fr, toggleBoxFold, paste, clearRows, rowDown, rowClick, rowEnter, rowDragStart, dragEnd, setDrop, rowDrop,
     dragging: () => dragging.current, lastIntent: () => intent.current, report: setDbg };
   const stable = useMemo(() => {
     const w = name => (...args) => api.current[name](...args);
     const out = { select: setSelected };
-    ['startLink', 'format', 'edit', 'endEdit', 'add', 'addSibling', 'remove', 'startMove', 'reorder', 'pick', 'measure', 'followCaret', 'focusDone', 'focusRow',
+    ['edit', 'endEdit', 'add', 'addSibling', 'remove', 'startMove', 'reorder', 'pick', 'measure', 'followCaret', 'focusDone', 'focusRow',
       'toggleBoxFold', 'paste', 'clearRows', 'rowDown', 'rowClick', 'rowEnter', 'rowDragStart', 'dragEnd', 'setDrop', 'rowDrop',
       'dragging', 'lastIntent', 'report'].forEach(n => { out[n] = w(n); });
     return out;
   }, []);
   const sibs = useMemo(() => groupItems(items), [items]);
-  const linkingItem = linking ? items.find(i => i.id === linking) : null;
   const nodeCache = useRef(new Map());
-  const canHop = i => { const P = i.parent && items.find(x => x.id === i.parent); return !!P && P.parent !== null; }; // a box can leave its parent when it is at the end of its siblings
   const nodes = items.filter(i => positions[i.id]).map(i => {
     const pos = positions[i.id];
     const sib = sibs.get(i.parent) || [];
     const k = sib.findIndex(x => x.id === i.id);
     const flags = { top: i.parent === null, selected: selected === i.id,
-      dim: !!(invalid && invalid.has(i.id)) || (!!linking && linking === i.id), moving: !!moving || !!linking,
-      linkTo: !!(linkingItem && (linkingItem.links || []).includes(i.id)), nLinks: (i.links || []).length,
+      dim: !!(invalid && invalid.has(i.id)), moving: !!moving,
       fold: i.fold === undefined ? fold : i.fold,
-      canUp: k > 0 || canHop(i), canDown: (k >= 0 && k < sib.length - 1) || canHop(i),
+      canUp: k > 0, canDown: k >= 0 && k < sib.length - 1,
       canPaste: selected === i.id && !!clip,
       selRows: rowSel.filter(r => r.startsWith(i.id + '|')).map(r => splitKey(r).i).sort((a, b) => a - b),
       drop: dropAt && dropAt.box === i.id ? dropAt : null,
@@ -1309,22 +1012,14 @@ export default function App() {
     nodeCache.current.set(i.id, { sig, node });
     return node;
   });
-  const edges = useMemo(() => {
-    const tree = items.filter(i => i.parent && positions[i.id] && positions[i.parent]).map(i => ({
-      id: 'e-' + i.id, source: i.parent, target: i.id, type: 'smoothstep', pathOptions: { borderRadius: 12 }, style: { stroke: 'rgba(55,53,47,.28)', strokeWidth: 1.5 } }));
-    // extra connections: dashed lines (blue while one of their two boxes is selected)
-    const extra = [];
-    for (const i of items) for (const l of (i.links || [])) {
-      if (!positions[i.id] || !positions[l]) continue;
-      const hot = selected === i.id || selected === l;
-      extra.push({ id: 'l-' + i.id + '-' + l, source: l, target: i.id, type: 'smoothstep', pathOptions: { borderRadius: 12, offset: 12 }, zIndex: hot ? 2 : 0,
-        style: { stroke: hot ? 'rgba(35,131,226,.8)' : 'rgba(55,53,47,.38)', strokeWidth: 1.5, strokeDasharray: '5 4' } });
-    }
-    return [...tree, ...extra];
-  }, [items, positions, selected]);
+  const edges = useMemo(() => items.filter(i => i.parent && positions[i.id] && positions[i.parent]).map(i => ({
+    id: 'e-' + i.id, source: i.parent, target: i.id, type: 'smoothstep', pathOptions: { borderRadius: 12 }, style: { stroke: 'rgba(55,53,47,.28)', strokeWidth: 1.5 } })), [items, positions]);
 
-  return <div className={'app' + (active ? ' active' : '') + (moving || linking ? ' moving' : '') + (away ? ' away' : '')}>
+  return <div className={'app' + (active ? ' active' : '') + (moving ? ' moving' : '')}>
     <style>{`
+      :root,html,body{color-scheme:only light;background:#fff}
+      /* React Flow ships a dark palette through color-scheme / light-dark(): that is what turned the canvas black with white dots in dark mode */
+      .app .react-flow,.app .react-flow *{color-scheme:light!important}
       *{box-sizing:border-box} html,body,#root{width:100%;height:100%;margin:0}
       body{font-family:ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;-webkit-font-smoothing:antialiased}
       /* Notion-like palette: warm ink, soft grey lines, blue selection */
@@ -1336,14 +1031,11 @@ export default function App() {
       .react-flow__node{outline:none!important;visibility:visible!important}
 
       /* Bottom bar */
-      .bar{padding:4px 18px 12px 6px;background:#fff;border-top:1px solid var(--soft);display:flex;flex-wrap:nowrap;align-items:center;gap:4px;overflow:hidden}
+      .bar{padding:4px 12px 12px;background:#fff;border-top:1px solid var(--soft);display:flex;flex-wrap:nowrap;align-items:center;gap:4px;overflow:hidden}
       .app.active .bar{box-shadow:inset 0 2px 0 rgba(35,131,226,.55)}
       .bar button{height:22px;border:1px solid rgba(55,53,47,.12);border-radius:7px;padding:0 8px;background:#fff;cursor:pointer;font-family:inherit;font-size:11.5px;font-weight:500;color:var(--ink2);white-space:nowrap;flex:none;transition:background .1s,color .1s}
       .bar button:hover:not(:disabled){background:var(--hover);color:rgba(55,53,47,.85)}
       .bar button:disabled{opacity:.35;cursor:default}
-      /* narrow side panel: everything tightens so the ? button on the right is never cut */
-      @media (max-width:330px){.bar{padding-right:14px;gap:2px}.bar button{padding:0 5px}.bar .arrow{width:16px}.bar .pagelabel{min-width:24px;padding:0 4px}.bar .tabadd,.bar .iconbtn{width:20px}}
-      @media (max-width:270px){.bar{gap:1px}.bar button{padding:0 4px;font-size:11px}.bar .arrow{width:14px}.bar .pager{gap:0}}
       .bar .hint{font-size:11.5px;color:#d9730d;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;flex:1}
 
       /* Page numbers: all grey, the current page only has a light grey chip */
@@ -1366,31 +1058,16 @@ export default function App() {
       .pagemenu .tab.closepage{margin-left:auto;color:rgba(55,53,47,.45)}
       .pagemenu .tab.closepage:hover{color:#eb5757;background:rgba(235,87,87,.1)}
       .pagemenu .tab.on{background:var(--hover);color:rgba(55,53,47,.5)}
-      .pagemenu .menusep{flex-basis:100%;height:1px;background:var(--soft);margin:2px 0}
-      .pagemenu .menulabel{font-size:11px;color:var(--ink3);align-self:center;padding:0 4px}
-      .pagemenu .tab.map{display:block;max-width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:22px;text-align:center}
-      .pagemenu .tab.map.on{color:var(--ink2)}
-      .pagemenu .tab.syncchip{margin-left:auto;color:rgba(55,53,47,.55)}
-      .tabinput.wide{width:130px}
-      .syncbox{position:absolute;left:8px;right:8px;bottom:44px;z-index:35;background:#fff;border-radius:10px;padding:10px 12px;font-size:12px;line-height:1.4;color:var(--ink);box-shadow:rgba(15,15,15,.05) 0 0 0 1px,rgba(15,15,15,.1) 0 3px 6px,rgba(15,15,15,.2) 0 9px 24px}
-      .syncbox .st{font-weight:500}.syncbox .sub{color:var(--ink3);margin:3px 0 8px}
-      .syncbox .line{display:flex;gap:4px;align-items:center;margin-top:6px}
-      .syncbox input[type=text],.syncbox input:not([type]){flex:1;min-width:0;height:24px;border:1px solid var(--line);border-radius:7px;padding:0 8px;font:inherit;outline:none;color:var(--ink);user-select:text;-webkit-user-select:text}
-      .syncbox input:focus{border-color:var(--blue);box-shadow:0 0 0 2px rgba(35,131,226,.2)}
-      .syncbox button,.syncbox .filebtn{height:22px;border:1px solid var(--line);border-radius:7px;padding:0 8px;background:#fff;cursor:pointer;font:inherit;font-size:11.5px;font-weight:500;color:var(--ink2);white-space:nowrap;display:inline-flex;align-items:center}
-      .syncbox button:hover:not(:disabled),.syncbox .filebtn:hover{background:var(--hover)}
-      .syncbox button:disabled{opacity:.35;cursor:default}
-      .syncbox .filebtn input{display:none}
-      .syncbox .jsonbox{display:block;width:100%;height:84px;margin-top:6px;font:11px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--ink);background:var(--gray);border:1px solid var(--line);border-radius:8px;padding:6px 8px;outline:none;resize:none;user-select:text;-webkit-user-select:text}
-      .syncbox .msg2{margin-top:6px;color:#d9730d;font-size:11.5px}
-      .syncbox .msg{flex:1;min-width:0;color:#d9730d;font-size:11.5px}
-      .syncbox .close{margin-left:auto}
       .bar .tabadd{width:22px;padding:0;font-size:14px;flex:none;color:var(--ink2);border-color:transparent;background:transparent}
       .tabinput{width:60px;height:22px;flex:none;border:1px solid var(--blue);box-shadow:0 0 0 2px rgba(35,131,226,.2);border-radius:7px;padding:0 7px;font-family:inherit;font-size:11.5px;outline:none;color:var(--ink)}
 
       /* Help and copy fallback */
       .help{position:absolute;left:8px;right:8px;top:8px;max-height:calc(100% - 16px);overflow:auto;z-index:20;background:#fff;border-radius:10px;padding:10px 12px;font-size:12.5px;line-height:1.85;color:var(--ink);box-shadow:rgba(15,15,15,.05) 0 0 0 1px,rgba(15,15,15,.1) 0 3px 6px,rgba(15,15,15,.2) 0 9px 24px}
       .help b{display:inline-block;min-width:112px;font-weight:600;color:var(--ink2)}
+      .xrow{display:flex;gap:6px;margin-top:6px;line-height:1.2}
+      .xrow button{height:24px;padding:0 9px;border:1px solid var(--line);border-radius:6px;background:#fff;color:var(--ink);font:inherit;font-size:12px;cursor:pointer}
+      .xrow button:hover{background:var(--hover)}
+      .xfer input[type=file]{font-size:11px;max-width:150px}
       .help .dbg{margin-top:6px;padding-top:6px;border-top:1px solid var(--soft);font-size:11px;color:var(--ink3);line-height:1.4}
       .share{padding:8px;background:#fff;border-top:1px solid var(--soft);display:flex;gap:6px;flex-wrap:wrap;align-items:flex-start}
       .share .sharehint{width:100%;font-size:11.5px;color:var(--ink3)}
@@ -1433,25 +1110,7 @@ export default function App() {
       .tools button:hover{background:var(--hover)}
       .tools .del{width:20px;padding:0;color:var(--ink2)}
       .tools .del:hover{background:rgba(235,87,87,.12);color:#eb5757}
-      .app.away .tools,.app.away .fmt{display:none}
       .tools .sq{width:20px;padding:0}
-      .tools .sq.on{color:var(--blue)}
-      .branch.linkto{border-style:dashed;border-color:var(--blue);box-shadow:0 0 0 1px var(--blue)}
-      /* Text format: whole lines. The bar sits under the selected box. */
-      .fmt{position:absolute;left:0;top:calc(100% + 3px);z-index:5;display:flex;align-items:center;gap:1px;background:#fff;border:1px solid var(--line);border-radius:8px;padding:2px;box-shadow:rgba(15,15,15,.1) 0 2px 6px}
-      .fmt .fm{min-width:22px;height:20px;padding:0 4px;border:0;border-radius:6px;background:transparent;color:var(--ink2);cursor:pointer;font-family:inherit;font-size:12px;line-height:1;display:flex;align-items:center;justify-content:center}
-      .fmt .fm:hover{background:var(--hover)}
-      .fmt .fm.on{background:var(--soft);color:var(--ink);box-shadow:inset 0 0 0 1px var(--line)}
-      .fmt .fm.clr{font-size:11.5px;font-weight:500;padding:0 6px}
-      .fmt .fm.fb{font-weight:800}.fmt .fm.fi{font-style:italic;font-family:Georgia,serif}.fmt .fm.fu{text-decoration:underline}.fmt .fm.fs{text-decoration:line-through}
-      .fmt .sep{width:1px;height:12px;background:var(--line);margin:0 2px}
-      .fmt .dot::before{content:'';width:10px;height:10px;border-radius:50%;background:currentColor;display:block}
-      .fmt .cr{color:#e03e3e}.fmt .co{color:#d9730d}.fmt .cg{color:#0f7b6c}.fmt .cl{color:#2383e2}
-      .row textarea.fb{font-weight:800}.row textarea.fi{font-style:italic}.row textarea.fu{text-decoration:underline}.row textarea.fs{text-decoration:line-through}
-      .row textarea.fu.fs{text-decoration:underline line-through}
-      .row textarea.fr{color:#e03e3e}.row textarea.fo{color:#d9730d}.row textarea.fg{color:#0f7b6c}.row textarea.fl{color:#2383e2}
-      .row textarea.fs{color:var(--ink2)}.row textarea.fs.fr{color:#e03e3e}.row textarea.fs.fo{color:#d9730d}.row textarea.fs.fg{color:#0f7b6c}.row textarea.fs.fl{color:#2383e2}
-      .branch.root .row:first-child textarea.fb{font-weight:800}
       .tools button:disabled{opacity:.3;cursor:default}
       .tools button:disabled:hover{background:transparent}
       .bar .iconbtn{width:22px;padding:0;display:flex;align-items:center;justify-content:center}
@@ -1468,10 +1127,10 @@ export default function App() {
       .app .react-flow__controls-button svg{width:10px;height:10px;max-width:10px;max-height:10px;fill:currentColor}
     `}</style>
     <div className="canvas" onScrollCapture={stopScroll} onDragOver={onCanvasDragOver}>
-      <ReactFlow key={current} nodes={nodes} edges={edges} nodeTypes={TYPES}
+      <ReactFlow key={current} colorMode="light" nodes={nodes} edges={edges} nodeTypes={TYPES}
         defaultViewport={{ x: 6, y: 42, zoom: 1 }} minZoom={0.3} maxZoom={1.6}
         onInit={inst => { rf.current = inst; }}
-        onPaneClick={() => { clearRows(); setSelected(null); setFocusId(null); if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); }}
+        onPaneClick={() => clearRows()}
         nodesDraggable={false} nodesConnectable={false} disableKeyboardA11y deleteKeyCode={null} selectionKeyCode={null} multiSelectionKeyCode={null} selectionOnDrag={false}
         panOnScroll={active} preventScrolling={active} panOnScrollSpeed={1} zoomOnScroll={false}
         zoomOnDoubleClick={false} panOnDrag proOptions={{ hideAttribution: true }}>
@@ -1480,12 +1139,12 @@ export default function App() {
       {help && <div className="help" onClick={() => setHelp(false)}>
         <div><b>Tab / Shift+Tab</b>next / previous box</div>
         <div><b>Arrow keys</b>navigate (left = parent, right = first child)</div>
-        <div><b>A or +</b>add a sub-branch (it goes first)</div>
+        <div><b>A or +</b>add a sub-branch</div>
         <div><b>S</b>add a box at the same level</div>
         <div><b>Enter or E</b>write in the box</div>
         <div><b>Enter (writing)</b>new bullet point (Shift+Enter: new line without bullet)</div>
         <div><b>- or * + space</b>turn a line into a bullet point</div>
-        <div><b>Esc</b>stop writing / unselect lines / unselect the box (click on empty space does the same)</div>
+        <div><b>Esc</b>stop writing / unselect lines</div>
         <div><b>Ctrl+A</b>select the line's text, again: select all lines of the box</div>
         <div><b>Click a line's dot</b>select a line (Shift: range, Ctrl: add; or hold and sweep)</div>
         <div><b>Drag selected</b>move the selected lines inside or to another box</div>
@@ -1493,26 +1152,37 @@ export default function App() {
         <div><b>Ctrl+C / X / V</b>copy / cut / paste lines, or a whole branch (works between pages)</div>
         <div><b>C</b>copy this page as a text tree</div>
         <div><b>M</b>change the parent (then Enter on the new one)</div>
-        <div><b>L</b>connect the box to one more parent (dashed line); click a connected box again to remove it</div>
-        <div><b>Shift+↑ ↓</b>move the box up / down among its siblings (at the end it leaves its parent)</div>
-        <div><b>Ctrl+B I U</b>bold / italic / underline on the line (or selected lines, or the whole selected box)</div>
-        <div><b>Ctrl+Shift+X</b>strikethrough (colours and Clear: buttons under the box)</div>
+        <div><b>Shift+↑ ↓</b>move the box up / down among its siblings</div>
         <div><b>W / Shift+W</b>fold long text: all boxes / only the selected box</div>
         <div><b>Del</b>delete the box (its sub-branches move up). Shift+Del: with them</div>
         <div><b>[ and ]</b>previous / next page</div>
-        <div><b>Page number</b>opens pages, all your maps (click one to open it, double-click the current one to rename) and Sync / Export / Import</div>
         <div><b>Ctrl+Z / Ctrl+Y</b>undo / redo</div>
         <div><b>?</b>show or hide this help</div>
+        <div className="xrow" onClick={e => e.stopPropagation()}><button onClick={openExport}>Export all pages</button><button onClick={openImport}>Import pages</button></div>
         <div className="dbg">Version {VERSION} · Map: {MAP || 'default'}<br />Last typing recovery: {dbg}</div>
       </div>}
     </div>
+    {xfer && <div className="share xfer">
+      {xfer.mode === 'done' ? <div className="sharehint">{xfer.msg}</div> : <>
+        <div className="sharehint">{xfer.mode === 'export'
+          ? 'All pages of this map. Copy it (or save the file), then use Import on the other computer.'
+          : 'Paste a backup here (or choose the file), then press Import. Your pages stay, the imported ones are added.'}</div>
+        <textarea readOnly={xfer.mode === 'export'} value={xfer.text} placeholder={xfer.mode === 'import' ? 'Paste the backup text here' : ''}
+          onFocus={e => { if (xfer.mode === 'export') e.target.select(); }} onChange={e => setXfer(x => ({ ...x, text: e.target.value }))} />
+        {xfer.msg && <div className="sharehint">{xfer.msg}</div>}
+        {xfer.mode === 'export'
+          ? <><button onClick={copyExport}>Copy</button><button onClick={downloadExport}>Save file</button></>
+          : <><input type="file" accept=".json,application/json,text/plain" onChange={importFile} /><button onClick={importPages}>Import</button></>}
+        <button onClick={() => setXfer(null)}>Close</button>
+      </>}
+    </div>}
     {shareText !== null && <div className="share">
       <div className="sharehint">Copying is blocked here. Click the text, press Ctrl+A then Ctrl+C, and paste it where you need it.</div>
       <textarea readOnly value={shareText} onFocus={e => e.target.select()} />
       <button onClick={() => setShareText(null)}>Close</button>
     </div>}
     {closedPage && <div className="undotoast"><span>Page “{closedPage.name}” closed</span><button onClick={undoClose}>↶ Undo (Ctrl+Z)</button></div>}
-    {pageMenu && !moving && !linking && <div className="pagemenu">
+    {pageMenu && !moving && <div className="pagemenu">
       {pages.map((p, idx) => renaming === p.id
         ? <input key={p.id} className="tabinput" autoFocus maxLength={14} value={draft}
             onChange={e => setDraft(e.target.value)} onBlur={() => finishRename(p.id)}
@@ -1523,46 +1193,9 @@ export default function App() {
             {labelOf(p, idx)}
           </button>)}
       {pages.length > 1 && <button className="tab closepage" title="Close the current page (you can undo with Ctrl+Z)" onClick={() => deletePage(current)}>× Close this page</button>}
-      <div className="menusep" />
-      <span className="menulabel">Maps</span>
-      {maps.map(mp => mp.m === MAP
-        ? (renamingMap
-          ? <input key={'m' + mp.m} className="tabinput wide" autoFocus maxLength={40} value={draftMap} onChange={e => setDraftMap(e.target.value)} onBlur={finishMapRename}
-              onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }} />
-          : <button key={'m' + mp.m} className="tab map on" title="This map (double-click to rename)" onDoubleClick={() => { setRenamingMap(true); setDraftMap(mp.title); }}>{mp.title}</button>)
-        : <button key={'m' + mp.m} className="tab map" title={'Open this map: ' + mp.title} onClick={() => goMap(mp.m)}>{mp.title}</button>)}
-      <button className="tab" title="Start a new empty map" onClick={newMap}>+ New map</button>
-      <button className="tab syncchip" title="Sync between computers, export, import" onClick={() => { setPageMenu(false); setSyncOpen(true); }}>☁ {syncState === 'off' ? 'Sync off' : syncState === 'busy' ? 'Syncing…' : syncState === 'ok' ? 'Synced' : syncState === 'nosrv' ? 'Server not set up' : 'Sync error'}</button>
-    </div>}
-    {syncOpen && <div className="syncbox">
-      <div className="st">Sync between computers: <b>{syncState === 'off' ? 'off' : syncState === 'busy' ? 'syncing…' : syncState === 'ok' ? 'on, up to date' : syncState === 'nosrv' ? 'the online storage is not set up yet (see Blueprint)' : 'cannot reach the server (offline?)'}</b></div>
-      <div className="sub">Type the same private code on every computer. Anyone who knows it can read your maps, so keep it secret.</div>
-      <div className="line">
-        <input value={codeDraft} placeholder={getCode() ? 'Code saved here. Type a new one to change it' : 'Your private code (6 characters or more)'} onChange={e => setCodeDraft(e.target.value)}
-          onKeyDown={e => { if (e.key === 'Enter') saveCode(); }} />
-        <button onClick={saveCode} disabled={codeDraft.trim().length < 6}>Save</button>
-        {getCode() && <button onClick={turnOff}>Turn off</button>}
-      </div>
-      <div className="line">
-        <button onClick={exportAll} title="Every map of this browser as text (also copied, and downloaded when the browser allows it)">Export</button>
-        <button onClick={() => { setImportOpen(o => !o); setJsonText(null); setSyncMsg(''); }} title="Paste an export here (or choose its file) to bring those maps in">Import</button>
-        <button className="close" onClick={() => { setSyncOpen(false); setSyncMsg(''); setJsonText(null); setImportOpen(false); }}>Close</button>
-      </div>
-      {jsonText !== null && <textarea className="jsonbox" readOnly value={jsonText} onFocus={e => e.target.select()} />}
-      {importOpen && <>
-        <textarea className="jsonbox" placeholder="Paste the export text here" value={importDraft} onChange={e => setImportDraft(e.target.value)} />
-        <div className="line">
-          <button disabled={!importDraft.trim()} onClick={() => importText(importDraft)}>Load these maps</button>
-          <label className="filebtn" title="Or choose a file made by Export">Choose a file<input type="file" accept=".json,application/json" onChange={e => { const f = e.target.files && e.target.files[0]; if (f) importFile(f); e.target.value = ''; }} /></label>
-        </div>
-      </>}
-      {syncMsg && <div className="msg2">{syncMsg}</div>}
     </div>}
     <div className="bar">
-      {linking ? <>
-        <span className="hint">Click a box to connect / disconnect it</span>
-        <button onClick={() => setLinking(null)}>Done</button>
-      </> : moving ? <>
+      {moving ? <>
         <span className="hint">Click the new parent box</span>
         <button onClick={() => reparent(moving, null)}>Main level</button>
         <button onClick={() => setMoving(null)}>Cancel</button>
