@@ -1,6 +1,6 @@
 // @ts-nocheck
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-// BranchLab v1.4
+// BranchLab v1.5
 import { flushSync } from 'react-dom';
 import { ReactFlow, Background, Controls, Handle, Position } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
@@ -10,7 +10,7 @@ const OLD_KEY = 'branchlab-notion-v2'; // single-page storage of earlier version
 // Without ?m the default map is used, exactly as before, so nothing already saved is touched.
 const MAP = (() => { try { return (new URLSearchParams(window.location.search).get('m') || '').replace(/[^\w-]/g, '').slice(0, 64); } catch { return ''; } })();
 const KEY = MAP ? 'branchlab-pages-v1:' + MAP : 'branchlab-pages-v1';
-const VERSION = '1.4';
+const VERSION = '1.5';
 const FOLD_KEY = 'branchlab-fold';
 // ---------- Maps and sync (v1.4) ----------
 // Every map is one localStorage entry. With a sync code every map is also kept online (api/sync.mjs, Upstash Redis) so every computer sees them.
@@ -697,17 +697,21 @@ export default function App() {
   };
   const newMap = () => goMap('m' + Math.random().toString(36).slice(2, 10));
   const finishMapRename = () => { const t = draftMap.trim().slice(0, 40); setStore(s => ({ ...s, title: t })); setRenamingMap(false); };
-  const exportAll = () => {
+  const exportAll = async () => {
     const list = localMaps().map(m => ({ m, ts: +localStorage.getItem(tsKeyFor(m)) || 0, store: readStore(m) })).filter(x => x.store && (x.m === MAP || !isDefaultStore(x.store)));
-    const blob = new Blob([JSON.stringify({ app: 'BranchLab', version: VERSION, exported: new Date().toISOString(), maps: list }, null, 1)], { type: 'application/json' });
+    const text = JSON.stringify({ app: 'BranchLab', version: VERSION, exported: new Date().toISOString(), maps: list }, null, 1);
+    // Notion's frame often blocks downloads, so the text is also shown (and copied) here: paste it in a file, or straight into Import on the other computer
+    setJsonText(text); setImportOpen(false); setSyncMsg((await copyText(text)) ? 'Copied to the clipboard.' : 'Click the text, Ctrl+A, Ctrl+C.');
+    const blob = new Blob([text], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob); a.download = 'branchlab-backup-' + new Date().toISOString().slice(0, 10) + '.json';
     document.body.appendChild(a); a.click(); document.body.removeChild(a);
     setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   };
-  const importFile = async file => {
+  const importFile = async file => { try { await importText(await file.text()); } catch { setSyncMsg('This file could not be read.'); } };
+  const importText = async text => {
     try {
-      const data = JSON.parse(await file.text());
+      const data = JSON.parse(text);
       const list = (data && Array.isArray(data.maps) ? data.maps : []).map(x => ({ m: String(x.m || '').replace(/[^\w-]/g, '').slice(0, 64), st: cleanStore(x.store) })).filter(x => x.st);
       if (!list.length) { setSyncMsg('This file has no map.'); return; }
       for (const x of list) {
@@ -716,9 +720,12 @@ export default function App() {
         localStorage.setItem(keyFor(x.m), JSON.stringify(x.st)); localStorage.setItem(tsKeyFor(x.m), String(Date.now()));
       }
       window.location.reload();
-    } catch { setSyncMsg('This file could not be read.'); }
+    } catch { setSyncMsg('This text could not be read. Paste everything the export gave.'); }
   };
   const [syncMsg, setSyncMsg] = useState('');
+  const [jsonText, setJsonText] = useState(null); // export text shown in the Sync box
+  const [importOpen, setImportOpen] = useState(false);
+  const [importDraft, setImportDraft] = useState('');
 
   useEffect(() => {
     const j = JSON.stringify(store);
@@ -1374,6 +1381,8 @@ export default function App() {
       .syncbox button:hover:not(:disabled),.syncbox .filebtn:hover{background:var(--hover)}
       .syncbox button:disabled{opacity:.35;cursor:default}
       .syncbox .filebtn input{display:none}
+      .syncbox .jsonbox{display:block;width:100%;height:84px;margin-top:6px;font:11px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--ink);background:var(--gray);border:1px solid var(--line);border-radius:8px;padding:6px 8px;outline:none;resize:none;user-select:text;-webkit-user-select:text}
+      .syncbox .msg2{margin-top:6px;color:#d9730d;font-size:11.5px}
       .syncbox .msg{flex:1;min-width:0;color:#d9730d;font-size:11.5px}
       .syncbox .close{margin-left:auto}
       .bar .tabadd{width:22px;padding:0;font-size:14px;flex:none;color:var(--ink2);border-color:transparent;background:transparent}
@@ -1535,11 +1544,19 @@ export default function App() {
         {getCode() && <button onClick={turnOff}>Turn off</button>}
       </div>
       <div className="line">
-        <button onClick={exportAll} title="Download every map of this browser as one file (keep it in OneDrive as a backup)">Export file</button>
-        <label className="filebtn" title="Load a file made by Export (the maps inside replace the same maps here)">Import file<input type="file" accept=".json,application/json" onChange={e => { const f = e.target.files && e.target.files[0]; if (f) importFile(f); e.target.value = ''; }} /></label>
-        <span className="msg">{syncMsg}</span>
-        <button className="close" onClick={() => { setSyncOpen(false); setSyncMsg(''); }}>Close</button>
+        <button onClick={exportAll} title="Every map of this browser as text (also copied, and downloaded when the browser allows it)">Export</button>
+        <button onClick={() => { setImportOpen(o => !o); setJsonText(null); setSyncMsg(''); }} title="Paste an export here (or choose its file) to bring those maps in">Import</button>
+        <button className="close" onClick={() => { setSyncOpen(false); setSyncMsg(''); setJsonText(null); setImportOpen(false); }}>Close</button>
       </div>
+      {jsonText !== null && <textarea className="jsonbox" readOnly value={jsonText} onFocus={e => e.target.select()} />}
+      {importOpen && <>
+        <textarea className="jsonbox" placeholder="Paste the export text here" value={importDraft} onChange={e => setImportDraft(e.target.value)} />
+        <div className="line">
+          <button disabled={!importDraft.trim()} onClick={() => importText(importDraft)}>Load these maps</button>
+          <label className="filebtn" title="Or choose a file made by Export">Choose a file<input type="file" accept=".json,application/json" onChange={e => { const f = e.target.files && e.target.files[0]; if (f) importFile(f); e.target.value = ''; }} /></label>
+        </div>
+      </>}
+      {syncMsg && <div className="msg2">{syncMsg}</div>}
     </div>}
     <div className="bar">
       {linking ? <>
