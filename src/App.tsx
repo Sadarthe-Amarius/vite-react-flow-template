@@ -1,6 +1,6 @@
 // @ts-nocheck
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-// BranchLab v1.3
+// BranchLab v1.4
 import { flushSync } from 'react-dom';
 import { ReactFlow, Background, Controls, Handle, Position } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
@@ -10,8 +10,46 @@ const OLD_KEY = 'branchlab-notion-v2'; // single-page storage of earlier version
 // Without ?m the default map is used, exactly as before, so nothing already saved is touched.
 const MAP = (() => { try { return (new URLSearchParams(window.location.search).get('m') || '').replace(/[^\w-]/g, '').slice(0, 64); } catch { return ''; } })();
 const KEY = MAP ? 'branchlab-pages-v1:' + MAP : 'branchlab-pages-v1';
-const VERSION = '1.3';
+const VERSION = '1.4';
 const FOLD_KEY = 'branchlab-fold';
+// ---------- Maps and sync (v1.4) ----------
+// Every map is one localStorage entry. With a sync code every map is also kept online (api/sync.mjs, Upstash Redis) so every computer sees them.
+const PFX = 'branchlab-pages-v1';
+const SYNC_KEY = 'branchlab-sync-code';
+const keyFor = m => (m ? PFX + ':' + m : PFX);
+const tsKeyFor = m => 'branchlab-ts-v1' + (m ? ':' + m : ''); // when this map was last changed on this computer (or last received)
+const getCode = () => { try { return localStorage.getItem(SYNC_KEY) || ''; } catch { return ''; } };
+const readStore = m => { try { const v = JSON.parse(localStorage.getItem(keyFor(m))); return v && Array.isArray(v.pages) ? v : null; } catch { return null; } };
+const localMaps = () => {
+  const out = [];
+  try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k === PFX) out.push(''); else if (k && k.startsWith(PFX + ':')) out.push(k.slice(PFX.length + 1)); } } catch {}
+  return out;
+};
+// A map nobody changed yet (the start boxes): it never overwrites anything online
+const isDefaultStore = st => { try { return st.pages.length === 1 && JSON.stringify(st.pages[0].items) === JSON.stringify(makeStart()); } catch { return false; } };
+const mapTitle = (st, m) => {
+  if (st && typeof st.title === 'string' && st.title.trim()) return st.title.trim();
+  try {
+    const root = st.pages[0].items.find(i => i.id === 'root');
+    const r = parseRows(root.text).find(x => x.t.trim());
+    if (r) return r.t.trim().slice(0, 40);
+  } catch {}
+  return m ? 'Map ' + m.slice(0, 6) : 'Main map';
+};
+const cleanStore = st => {
+  try {
+    if (!st || !Array.isArray(st.pages)) return null;
+    const pages = normPages(st.pages.filter(p => p && p.id && validItems(p.items)));
+    if (!pages.length) return null;
+    return { pages, current: pages.some(p => p.id === st.current) ? st.current : pages[0].id, title: typeof st.title === 'string' ? st.title : '' };
+  } catch { return null; }
+};
+const callApi = async (body, keepalive) => {
+  const r = await fetch('/api/sync', { method: 'POST', keepalive: !!keepalive, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: getCode(), ...body }) });
+  let j = {}; try { j = await r.json(); } catch {}
+  if (!r.ok) { const e = new Error(j.error || 'http ' + r.status); e.status = r.status; throw e; }
+  return j;
+};
 const CLIP_KEY = 'branchlab-clip-v1'; // shared by every map and page of this browser, so copy / paste works between pages
 const makeStart = () => [
   { id: 'root', parent: null, side: 'bottom', text: 'My main decision' },
@@ -33,7 +71,7 @@ function load() {
   try {
     const raw = JSON.parse(localStorage.getItem(KEY));
     const pages = raw && Array.isArray(raw.pages) ? normPages(raw.pages.filter(p => p && p.id && validItems(p.items))) : [];
-    if (pages.length) return { pages, current: pages.some(p => p.id === raw.current) ? raw.current : pages[0].id };
+    if (pages.length) return { pages, current: pages.some(p => p.id === raw.current) ? raw.current : pages[0].id, title: typeof raw.title === 'string' ? raw.title : '' };
   } catch {}
   try { // first launch of the multi-page version: the old single map becomes page 1 (default map only)
     if (MAP) throw 0;
@@ -559,7 +597,149 @@ export default function App() {
     past.current.push(storeRef.current); restore(future.current.pop());
   };
 
-  useEffect(() => { try { localStorage.setItem(KEY, JSON.stringify(store)); } catch {} }, [store]);
+  // ---------- Save, and keep every computer in step ----------
+  const lastJson = useRef(null); if (lastJson.current === null) lastJson.current = JSON.stringify(store);
+  const pushTimer = useRef(null), dirty = useRef(false), ready = useRef(false), syncing = useRef(false), lastPull = useRef(0), remoteMaps = useRef([]);
+  const [syncState, setSyncState] = useState(getCode() ? 'busy' : 'off'); // off | busy | ok | nosrv | err
+  const [maps, setMaps] = useState([]);
+  const [syncOpen, setSyncOpen] = useState(false);
+  const [codeDraft, setCodeDraft] = useState('');
+  const [renamingMap, setRenamingMap] = useState(false);
+  const [draftMap, setDraftMap] = useState('');
+  const errState = e => (e && e.status === 501 ? 'nosrv' : 'err');
+
+  const refreshMaps = remote => {
+    if (remote) remoteMaps.current = remote;
+    const by = new Map();
+    for (const x of remoteMaps.current) by.set(x.m, { m: x.m, title: x.title || (x.m ? 'Map ' + x.m.slice(0, 6) : 'Main map') });
+    for (const m of localMaps()) {
+      const st = readStore(m);
+      if (!st) continue;
+      if (m !== MAP && isDefaultStore(st) && !(+localStorage.getItem(tsKeyFor(m)))) { if (!by.has(m)) continue; }
+      else by.set(m, { m, title: mapTitle(st, m) });
+    }
+    by.set(MAP, { m: MAP, title: mapTitle(storeRef.current, MAP) });
+    setMaps(Array.from(by.values()).sort((a, b) => (a.m === MAP ? -1 : b.m === MAP ? 1 : a.title.localeCompare(b.title))));
+  };
+  // Replaces what is on screen by a store that came from the server
+  const applyRemote = st => {
+    past.current = []; future.current = []; resetView();
+    lastJson.current = JSON.stringify(st); storeRef.current = st; setStore(st); bump(n => n + 1);
+  };
+  const push = async keepalive => {
+    if (!getCode()) return;
+    clearTimeout(pushTimer.current);
+    if (!dirty.current) return;
+    if (!ready.current) { pushTimer.current = setTimeout(() => push(), 1500); return; }
+    dirty.current = false;
+    const st = storeRef.current, ts = +localStorage.getItem(tsKeyFor(MAP)) || Date.now();
+    setSyncState('busy');
+    try {
+      const r = await callApi({ action: 'put', map: MAP, store: st, ts, title: mapTitle(st, MAP) }, keepalive);
+      if (r.stale) { const c = cleanStore(r.remote && r.remote.store); if (c) { try { localStorage.setItem(tsKeyFor(MAP), String(r.remote.ts)); } catch {} applyRemote(c); } }
+      setSyncState('ok'); refreshMaps();
+    } catch (e) { dirty.current = true; setSyncState(errState(e)); }
+  };
+  // Compares one map here and online: the newest wins (the replaced copy is kept in branchlab-bak-v1:<map>)
+  const reconcile = async m => {
+    const key = keyFor(m), tkey = tsKeyFor(m);
+    const local = readStore(m), lts = +localStorage.getItem(tkey) || 0;
+    const untouched = (!local || isDefaultStore(local)) && lts === 0;
+    const r = await callApi({ action: 'get', map: m });
+    const sendLocal = async () => {
+      const ts = lts || Date.now();
+      try { localStorage.setItem(tkey, String(ts)); } catch {}
+      await callApi({ action: 'put', map: m, store: local, ts, title: mapTitle(local, m) });
+    };
+    if (!r.found) { if (untouched) return 'same'; await sendLocal(); return 'pushed'; }
+    if (untouched || r.ts > lts) {
+      const st = cleanStore(r.store);
+      if (!st) return 'same';
+      if (local && !untouched) { try { localStorage.setItem('branchlab-bak-v1:' + (m || '_default'), JSON.stringify(local)); } catch {} }
+      try { localStorage.setItem(tkey, String(r.ts)); } catch {}
+      if (m === MAP) applyRemote(st); else { try { localStorage.setItem(key, JSON.stringify(st)); } catch {} }
+      return 'pulled';
+    }
+    if (lts > r.ts) { await sendLocal(); return 'pushed'; }
+    return 'same';
+  };
+  const syncAll = async () => {
+    if (!getCode() || syncing.current) return;
+    syncing.current = true; setSyncState('busy');
+    try {
+      const rl = await callApi({ action: 'list' });
+      const names = [MAP, ...Array.from(new Set([...localMaps(), ...(rl.maps || []).map(x => x.m)])).filter(x => x !== MAP)];
+      for (const m of names) { try { await reconcile(m); } catch (e) { if (m === MAP) throw e; } }
+      const rl2 = await callApi({ action: 'list' });
+      setSyncState('ok'); refreshMaps(rl2.maps || []);
+    } catch (e) { setSyncState(errState(e)); }
+    finally { ready.current = true; syncing.current = false; }
+  };
+  const pullCurrent = async () => {
+    const act = document.activeElement;
+    if (!getCode() || dirty.current || !ready.current || syncing.current || Date.now() - lastPull.current < 4000) return;
+    if (act && act.matches && act.matches('.row textarea')) return; // never replace the page under your cursor
+    lastPull.current = Date.now();
+    try { await reconcile(MAP); setSyncState('ok'); } catch (e) { setSyncState(errState(e)); }
+  };
+  const saveCode = () => {
+    const c = codeDraft.trim();
+    if (c.length < 6) return;
+    try { localStorage.setItem(SYNC_KEY, c); } catch {}
+    setCodeDraft(''); ready.current = false; syncing.current = false; syncAll();
+  };
+  const turnOff = () => { try { localStorage.removeItem(SYNC_KEY); } catch {} setSyncState('off'); };
+  const goMap = async m => {
+    await Promise.race([push(), new Promise(r => setTimeout(r, 1500))]);
+    const u = new URL(window.location.href);
+    if (m) u.searchParams.set('m', m); else u.searchParams.delete('m');
+    window.location.href = u.toString();
+  };
+  const newMap = () => goMap('m' + Math.random().toString(36).slice(2, 10));
+  const finishMapRename = () => { const t = draftMap.trim().slice(0, 40); setStore(s => ({ ...s, title: t })); setRenamingMap(false); };
+  const exportAll = () => {
+    const list = localMaps().map(m => ({ m, ts: +localStorage.getItem(tsKeyFor(m)) || 0, store: readStore(m) })).filter(x => x.store && (x.m === MAP || !isDefaultStore(x.store)));
+    const blob = new Blob([JSON.stringify({ app: 'BranchLab', version: VERSION, exported: new Date().toISOString(), maps: list }, null, 1)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = 'branchlab-backup-' + new Date().toISOString().slice(0, 10) + '.json';
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  };
+  const importFile = async file => {
+    try {
+      const data = JSON.parse(await file.text());
+      const list = (data && Array.isArray(data.maps) ? data.maps : []).map(x => ({ m: String(x.m || '').replace(/[^\w-]/g, '').slice(0, 64), st: cleanStore(x.store) })).filter(x => x.st);
+      if (!list.length) { setSyncMsg('This file has no map.'); return; }
+      for (const x of list) {
+        const old = readStore(x.m);
+        if (old && !isDefaultStore(old)) { try { localStorage.setItem('branchlab-bak-v1:' + (x.m || '_default'), JSON.stringify(old)); } catch {} }
+        localStorage.setItem(keyFor(x.m), JSON.stringify(x.st)); localStorage.setItem(tsKeyFor(x.m), String(Date.now()));
+      }
+      window.location.reload();
+    } catch { setSyncMsg('This file could not be read.'); }
+  };
+  const [syncMsg, setSyncMsg] = useState('');
+
+  useEffect(() => {
+    const j = JSON.stringify(store);
+    try { localStorage.setItem(KEY, j); } catch {}
+    if (j === lastJson.current) return; // nothing changed by you (first start, or a copy that just came from another computer)
+    lastJson.current = j;
+    const ts = Date.now();
+    try { localStorage.setItem(tsKeyFor(MAP), String(ts)); } catch {}
+    dirty.current = true;
+    if (getCode()) { clearTimeout(pushTimer.current); pushTimer.current = setTimeout(() => push(), 1200); }
+  }, [store]);
+  useEffect(() => {
+    syncAll();
+    const onFocus = () => pullCurrent();
+    const onBlur = () => push();
+    const onHide = () => push(true);
+    window.addEventListener('focus', onFocus); window.addEventListener('blur', onBlur); window.addEventListener('pagehide', onHide);
+    refreshMaps();
+    return () => { window.removeEventListener('focus', onFocus); window.removeEventListener('blur', onBlur); window.removeEventListener('pagehide', onHide); };
+  }, []);
+  useEffect(() => { if (pageMenu) { setSyncOpen(false); refreshMaps(); pullCurrent(); } }, [pageMenu]);
 
   // After adding a box, the view follows it if it is not already visible
   useEffect(() => {
@@ -943,7 +1123,7 @@ export default function App() {
   const newPage = () => {
     commit(); resetView();
     const id = crypto.randomUUID();
-    setStore(s => ({ pages: [...s.pages, { id, name: '', items: makeStart() }], current: id }));
+    setStore(s => ({ ...s, pages: [...s.pages, { id, name: '', items: makeStart() }], current: id }));
   };
   const deletePage = id => {
     if (pages.length <= 1) return;
@@ -952,7 +1132,7 @@ export default function App() {
     const rest = pages.filter(p => p.id !== id);
     const nextCurrent = id === current ? rest[Math.max(0, idx - 1)].id : current;
     if (nextCurrent !== current) resetView();
-    setStore({ pages: rest, current: nextCurrent });
+    setStore(s => ({ ...s, pages: rest, current: nextCurrent }));
     setPageMenu(false);
     setClosedPage({ name: labelOf(pages[idx], idx), at: Date.now() });
   };
@@ -1015,7 +1195,7 @@ export default function App() {
         }
         return;
       }
-      if (kk === 'b' || kk === 'i' || kk === 'u' || (e.shiftKey && (kk === 'x' || kk === 'h'))) { // text format
+      if (!(t && t.tagName === 'INPUT') && (kk === 'b' || kk === 'i' || kk === 'u' || (e.shiftKey && (kk === 'x' || kk === 'h')))) { // text format
         e.preventDefault(); applyFormat(kk === 'x' ? 's' : kk === 'h' ? 'r' : kk); return;
       }
       if (kk === 'z' && !e.shiftKey) { e.preventDefault(); undo(); }
@@ -1030,7 +1210,8 @@ export default function App() {
       return;
     }
     if (k === 'Escape') {
-      if (linking) setLinking(null);
+      if (syncOpen) setSyncOpen(false);
+      else if (linking) setLinking(null);
       else if (moving) setMoving(null);
       else if (pageMenu) setPageMenu(false);
       else if (rowSel.length && !typingNow) setRowSel([]);
@@ -1178,6 +1359,23 @@ export default function App() {
       .pagemenu .tab.closepage{margin-left:auto;color:rgba(55,53,47,.45)}
       .pagemenu .tab.closepage:hover{color:#eb5757;background:rgba(235,87,87,.1)}
       .pagemenu .tab.on{background:var(--hover);color:rgba(55,53,47,.5)}
+      .pagemenu .menusep{flex-basis:100%;height:1px;background:var(--soft);margin:2px 0}
+      .pagemenu .menulabel{font-size:11px;color:var(--ink3);align-self:center;padding:0 4px}
+      .pagemenu .tab.map{display:block;max-width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:22px;text-align:center}
+      .pagemenu .tab.map.on{color:var(--ink2)}
+      .pagemenu .tab.syncchip{margin-left:auto;color:rgba(55,53,47,.55)}
+      .tabinput.wide{width:130px}
+      .syncbox{position:absolute;left:8px;right:8px;bottom:44px;z-index:35;background:#fff;border-radius:10px;padding:10px 12px;font-size:12px;line-height:1.4;color:var(--ink);box-shadow:rgba(15,15,15,.05) 0 0 0 1px,rgba(15,15,15,.1) 0 3px 6px,rgba(15,15,15,.2) 0 9px 24px}
+      .syncbox .st{font-weight:500}.syncbox .sub{color:var(--ink3);margin:3px 0 8px}
+      .syncbox .line{display:flex;gap:4px;align-items:center;margin-top:6px}
+      .syncbox input[type=text],.syncbox input:not([type]){flex:1;min-width:0;height:24px;border:1px solid var(--line);border-radius:7px;padding:0 8px;font:inherit;outline:none;color:var(--ink);user-select:text;-webkit-user-select:text}
+      .syncbox input:focus{border-color:var(--blue);box-shadow:0 0 0 2px rgba(35,131,226,.2)}
+      .syncbox button,.syncbox .filebtn{height:22px;border:1px solid var(--line);border-radius:7px;padding:0 8px;background:#fff;cursor:pointer;font:inherit;font-size:11.5px;font-weight:500;color:var(--ink2);white-space:nowrap;display:inline-flex;align-items:center}
+      .syncbox button:hover:not(:disabled),.syncbox .filebtn:hover{background:var(--hover)}
+      .syncbox button:disabled{opacity:.35;cursor:default}
+      .syncbox .filebtn input{display:none}
+      .syncbox .msg{flex:1;min-width:0;color:#d9730d;font-size:11.5px}
+      .syncbox .close{margin-left:auto}
       .bar .tabadd{width:22px;padding:0;font-size:14px;flex:none;color:var(--ink2);border-color:transparent;background:transparent}
       .tabinput{width:60px;height:22px;flex:none;border:1px solid var(--blue);box-shadow:0 0 0 2px rgba(35,131,226,.2);border-radius:7px;padding:0 7px;font-family:inherit;font-size:11.5px;outline:none;color:var(--ink)}
 
@@ -1293,6 +1491,7 @@ export default function App() {
         <div><b>W / Shift+W</b>fold long text: all boxes / only the selected box</div>
         <div><b>Del</b>delete the box (its sub-branches move up). Shift+Del: with them</div>
         <div><b>[ and ]</b>previous / next page</div>
+        <div><b>Page number</b>opens pages, all your maps (click one to open it, double-click the current one to rename) and Sync / Export / Import</div>
         <div><b>Ctrl+Z / Ctrl+Y</b>undo / redo</div>
         <div><b>?</b>show or hide this help</div>
         <div className="dbg">Version {VERSION} · Map: {MAP || 'default'}<br />Last typing recovery: {dbg}</div>
@@ -1315,6 +1514,32 @@ export default function App() {
             {labelOf(p, idx)}
           </button>)}
       {pages.length > 1 && <button className="tab closepage" title="Close the current page (you can undo with Ctrl+Z)" onClick={() => deletePage(current)}>× Close this page</button>}
+      <div className="menusep" />
+      <span className="menulabel">Maps</span>
+      {maps.map(mp => mp.m === MAP
+        ? (renamingMap
+          ? <input key={'m' + mp.m} className="tabinput wide" autoFocus maxLength={40} value={draftMap} onChange={e => setDraftMap(e.target.value)} onBlur={finishMapRename}
+              onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }} />
+          : <button key={'m' + mp.m} className="tab map on" title="This map (double-click to rename)" onDoubleClick={() => { setRenamingMap(true); setDraftMap(mp.title); }}>{mp.title}</button>)
+        : <button key={'m' + mp.m} className="tab map" title={'Open this map: ' + mp.title} onClick={() => goMap(mp.m)}>{mp.title}</button>)}
+      <button className="tab" title="Start a new empty map" onClick={newMap}>+ New map</button>
+      <button className="tab syncchip" title="Sync between computers, export, import" onClick={() => { setPageMenu(false); setSyncOpen(true); }}>☁ {syncState === 'off' ? 'Sync off' : syncState === 'busy' ? 'Syncing…' : syncState === 'ok' ? 'Synced' : syncState === 'nosrv' ? 'Server not set up' : 'Sync error'}</button>
+    </div>}
+    {syncOpen && <div className="syncbox">
+      <div className="st">Sync between computers: <b>{syncState === 'off' ? 'off' : syncState === 'busy' ? 'syncing…' : syncState === 'ok' ? 'on, up to date' : syncState === 'nosrv' ? 'the online storage is not set up yet (see Blueprint)' : 'cannot reach the server (offline?)'}</b></div>
+      <div className="sub">Type the same private code on every computer. Anyone who knows it can read your maps, so keep it secret.</div>
+      <div className="line">
+        <input value={codeDraft} placeholder={getCode() ? 'Code saved here. Type a new one to change it' : 'Your private code (6 characters or more)'} onChange={e => setCodeDraft(e.target.value)}
+          onKeyDown={e => { if (e.key === 'Enter') saveCode(); }} />
+        <button onClick={saveCode} disabled={codeDraft.trim().length < 6}>Save</button>
+        {getCode() && <button onClick={turnOff}>Turn off</button>}
+      </div>
+      <div className="line">
+        <button onClick={exportAll} title="Download every map of this browser as one file (keep it in OneDrive as a backup)">Export file</button>
+        <label className="filebtn" title="Load a file made by Export (the maps inside replace the same maps here)">Import file<input type="file" accept=".json,application/json" onChange={e => { const f = e.target.files && e.target.files[0]; if (f) importFile(f); e.target.value = ''; }} /></label>
+        <span className="msg">{syncMsg}</span>
+        <button className="close" onClick={() => { setSyncOpen(false); setSyncMsg(''); }}>Close</button>
+      </div>
     </div>}
     <div className="bar">
       {linking ? <>
