@@ -1,8 +1,8 @@
 // @ts-nocheck
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-// BranchLab v1.2
+// BranchLab v1.3
 import { flushSync } from 'react-dom';
-import { ReactFlow, Background, Controls, Handle, Position } from '@xyflow/react';
+import { ReactFlow, ControlButton, Background, Controls, Handle, Position } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 
 const OLD_KEY = 'branchlab-notion-v2'; // single-page storage of earlier versions (never touched, so it stays as a backup)
@@ -10,7 +10,7 @@ const OLD_KEY = 'branchlab-notion-v2'; // single-page storage of earlier version
 // Without ?m the default map is used, exactly as before, so nothing already saved is touched.
 const MAP = (() => { try { return (new URLSearchParams(window.location.search).get('m') || '').replace(/[^\w-]/g, '').slice(0, 64); } catch { return ''; } })();
 const KEY = MAP ? 'branchlab-pages-v1:' + MAP : 'branchlab-pages-v1';
-const VERSION = '1.2';
+const VERSION = '1.3';
 const FOLD_KEY = 'branchlab-fold';
 const CLIP_KEY = 'branchlab-clip-v1'; // shared by every map and page of this browser, so copy / paste works between pages
 const makeStart = () => [
@@ -57,6 +57,7 @@ function descendants(items, id) {
 // ---------- Lines inside a box ----------
 // The text of a box is stored as plain lines. A line starting with "• " is a bullet point (so old maps keep working as they are).
 const BUL = '• ';
+const TONES = ['#2383e2', '#0f9d58', '#d9730d', '#9065b0', '#e03e3e', '#c14c8a', '#0b8a8a'];
 const parseRows = text => String(text == null ? '' : text).split('\n').map(l =>
   l.startsWith(BUL) ? { b: true, t: l.slice(BUL.length) } : l === '•' ? { b: true, t: '' } : { b: false, t: l });
 const joinRows = rows => rows.map(r => (r.b ? BUL : '') + r.t).join('\n');
@@ -118,7 +119,7 @@ function Branch({ id, data }) {
   const [clipped, setClipped] = useState(false);
   const [editing, setEditing] = useState(false);
   const rows = useMemo(() => parseRows(data.text), [data.text]);
-  const folded = !!data.fold && !editing; // clicking into a box always shows all of it while you write
+  const folded = !!data.fold && !editing && data.menuRow == null; // clicking into a box always shows all of it while you write
   const selSet = new Set(data.selRows || []);
 
   // Is there more text than the folded box shows? (then three dots tell you so)
@@ -244,6 +245,14 @@ function Branch({ id, data }) {
     onDragOver={e => { if (!data.dragging()) return; e.preventDefault(); data.setDrop(id, rows.length - 1, true); }}
     onDrop={e => { if (!data.dragging()) return; e.preventDefault(); data.rowDrop(id, rows.length - 1, true); }}>
     <Handle type="target" position={Position.Left} style={{ opacity: 0, top: 24 }} />
+    {data.ov > 0 && !editing && (() => { // zoomed out: a big readable title instead of unreadable text
+      const first = (rows[0] ? rows[0].t : '').trim() || 'Untitled';
+      const k = data.depth === 0 ? 1.4 : data.depth === 1 ? 1.25 : 0.95;
+      const fs = Math.min(data.depth === 0 ? 30 : data.depth === 1 ? 28 : 20, Math.max(13, 15 * k / data.ov)); // one line, always inside the box
+      return <div className={'ovt d' + Math.min(data.depth, 2)} style={{ fontSize: fs, borderLeftColor: data.tone }}>
+        <span className="ovtx">{first}</span>{data.depth <= 1 && data.count > 0 && <span className="ovn">{data.count}</span>}
+      </div>;
+    })()}
     <div className={'clamp' + (clipped ? ' clipped' : '')} style={folded ? { maxHeight: MAXH, overflow: 'hidden' } : undefined}>
       <div ref={inner} className="rows">
         {rows.map((r, i) => {
@@ -258,6 +267,12 @@ function Branch({ id, data }) {
               onClick={e => { e.nativeEvent.__g = true; data.rowClick(id, i, e); }}
               onDragStart={e => { data.rowDragStart(id, i, e, e.currentTarget.closest('.row')); }}
               onDragEnd={() => data.dragEnd()} />
+            {data.menuRow === i && <div className="linemenu nodrag nopan" onPointerDown={e => e.stopPropagation()} onClick={e => e.stopPropagation()}>
+              <button onClick={() => data.lineAct('move')}>Move to…</button>
+              <button onClick={() => data.lineAct('dup')}>Duplicate</button>
+              <button onClick={() => data.lineAct('copy')}>Copy</button>
+              <button className="del" onClick={() => data.lineAct('del')}>Delete</button>
+            </div>}
             <Area className="nodrag nopan" value={r.t} spellCheck={false} aria-label="Branch text" placeholder={i === 0 ? 'Write your idea...' : ''}
               reqSeq={mine ? fr.seq : 0} reqPos={mine ? fr.pos : null}
               onFocusDone={(a, seq) => { data.focusDone(seq); last.current = { el: a, caret: [a.selectionStart, a.selectionEnd] }; follow(a); }}
@@ -397,6 +412,10 @@ export default function App() {
       m.content = 'only light';
     } catch {}
   }, []);
+  const [zoomLvl, setZoomLvl] = useState(1); // current zoom, in steps of 0.05: when zoomed out the boxes show big titles
+  const [lineMenu, setLineMenu] = useState(null); // small menu next to a clicked line: { box, i }
+  const [rowMoving, setRowMoving] = useState(false); // "Move to": the selected lines wait for a click on the destination box
+  const rowMovingRef = useRef(false);
   const [xfer, setXfer] = useState(null); // transfer panel: { mode: 'export' | 'import', text, msg }
   const [closedPage, setClosedPage] = useState(null); // safety net after closing a page: shows an Undo chip for a few seconds
   const menuTimer = useRef(null);
@@ -483,7 +502,7 @@ export default function App() {
     future.current = [];
     bump(n => n + 1);
   };
-  const resetView = () => { setHeights({}); setSelected('root'); setFocusId(null); setFocusReq(null); setMoving(null); setRowSel([]); setDropAt(null); typing.current = null; };
+  const resetView = () => { setZoomLvl(1); setLineMenu(null); setRowMoving(false); setHeights({}); setSelected('root'); setFocusId(null); setFocusReq(null); setMoving(null); setRowSel([]); setDropAt(null); typing.current = null; };
   const restore = snap => {
     if (snap.current !== storeRef.current.current) resetView();
     storeRef.current = snap; setStore(snap); typing.current = null; setFocusId(null); setFocusReq(null); setMoving(null); setRowSel([]);
@@ -517,7 +536,8 @@ export default function App() {
   const fr = (box, row, pos) => setFocusReq({ box, row, pos, seq: ++focusSeq.current });
   const focusDone = seq => setFocusReq(f => (f && f.seq === seq ? null : f));
   const swept = useRef(0); // a sweep ends with a click on the box itself: it must not clear what was just selected
-  const clearRows = () => { if (Date.now() - swept.current < 400) return; setRowSel(s => (s.length ? [] : s)); };
+  rowMovingRef.current = rowMoving;
+  const clearRows = () => { if (Date.now() - swept.current < 400 || rowMovingRef.current) return; setRowSel(s => (s.length ? [] : s)); };
   // Writes new lines into a box. structural = Enter / merge / paste (own undo step); otherwise normal typing (one undo step per typing session)
   const editRows = (id, nextRows, opts = {}) => {
     const text = joinRows(nextRows);
@@ -530,19 +550,20 @@ export default function App() {
   const endEdit = () => { typing.current = null; };
   const add = (parent, side) => { const id = crypto.randomUUID();
     commit(); typing.current = null; clearRows();
-    setItems(old => [...old, { id, parent, side, text: 'New possibility' }]);
+    setItems(old => { // the new box becomes the FIRST (top) one among its siblings
+      const kids = (groupItems(old).get(parent) || []).map(x => x.id);
+      return setSiblingOrder([...old, { id, parent, side: 'bottom', text: 'New possibility' }], [id, ...kids]);
+    });
     setSelected(id); setFocusId(id); fr(id, 0, 'all'); };
-  // Same level as the chosen box, placed right after it (also works for the initial box)
+  // Same level as the chosen box, placed at the top of that level (also works for the initial box)
   const addSibling = id => {
     const cur = items.find(i => i.id === id);
     if (!cur) return;
     const nid = crypto.randomUUID();
     commit(); typing.current = null; clearRows();
-    setItems(old => {
-      const idx = old.findIndex(i => i.id === id);
-      const copy = old.slice();
-      copy.splice(idx + 1, 0, { id: nid, parent: cur.parent, side: cur.side, text: cur.parent === null ? 'New decision' : 'New possibility' });
-      return copy;
+    setItems(old => { // placed at the top of the level
+      const kids = (groupItems(old).get(cur.parent) || []).map(x => x.id);
+      return setSiblingOrder([...old, { id: nid, parent: cur.parent, side: 'bottom', text: cur.parent === null ? 'New decision' : 'New possibility' }], [nid, ...kids]);
     });
     setSelected(nid); setFocusId(nid); fr(nid, 0, 'all');
   };
@@ -648,8 +669,33 @@ export default function App() {
     e.preventDefault();
   };
   const rowClick = (box, i, e) => {
-    if (e.shiftKey || e.ctrlKey || e.metaKey || moving) return;
+    if (e.shiftKey || e.ctrlKey || e.metaKey || moving || rowMoving) return;
     setRowSel([keyOf(box, i)]); anchor.current = { box, i };
+    setLineMenu(m => (m && m.box === box && m.i === i ? null : { box, i })); // like Notion: a click on the handle opens a small menu
+  };
+  const lineMenuOn = !!lineMenu && !rowMoving && rowSel.length === 1 && rowSel[0] === keyOf(lineMenu.box, lineMenu.i);
+  const lineAct = act => {
+    setLineMenu(null);
+    if (act === 'move') { setRowMoving(true); return; }
+    if (act === 'copy') { copyRows(false); return; }
+    if (act === 'del') { deleteRows(); return; }
+    if (act === 'dup') {
+      const { byBox, sel } = selInfo();
+      if (!sel.length) return;
+      const b = sel[0].box, rs = byBox.get(b).slice(), last = sel[sel.length - 1].i;
+      const copy = sel.filter(x => x.box === b).map(x => ({ ...rs[x.i] }));
+      rs.splice(last + 1, 0, ...copy);
+      commit(); typing.current = null;
+      writeBoxes(new Map([[b, rs]]));
+      setRowSel(copy.map((_, n) => keyOf(b, last + 1 + n)));
+    }
+  };
+  const finishRowMove = id => { // the lines go to the end of the box that was clicked
+    const it = items.find(x => x.id === id);
+    if (!it) return;
+    const n = parseRows(it.text).length;
+    setRowMoving(false);
+    moveRows(id, n - 1, true);
   };
   const rowEnter = (box, i) => { // holding the mouse down and sweeping over lines selects them
     const s = sweep.current;
@@ -788,6 +834,7 @@ export default function App() {
   };
 
   const pick = id => {
+    if (rowMoving) { finishRowMove(id); return; }
     if (moving) { if (!descendants(items, moving).has(id)) reparent(moving, id); return; }
     setSelected(id);
   };
@@ -930,7 +977,8 @@ export default function App() {
       return;
     }
     if (k === 'Escape') {
-      if (moving) setMoving(null);
+      if (rowMoving) setRowMoving(false);
+      else if (moving) setMoving(null);
       else if (pageMenu) setPageMenu(false);
       else if (rowSel.length && !typingNow) setRowSel([]);
       else if (typingNow) { intent.current = Date.now(); t.blur(); }
@@ -981,25 +1029,44 @@ export default function App() {
   // something about it really changed: this keeps React Flow from re-reading every box on every keystroke
   const api = useRef({});
   api.current = { edit: editRows, endEdit, add, addSibling, remove, startMove, reorder, pick, measure, followCaret, focusDone,
-    focusRow: fr, toggleBoxFold, paste, clearRows, rowDown, rowClick, rowEnter, rowDragStart, dragEnd, setDrop, rowDrop,
+    lineAct, focusRow: fr, toggleBoxFold, paste, clearRows, rowDown, rowClick, rowEnter, rowDragStart, dragEnd, setDrop, rowDrop,
     dragging: () => dragging.current, lastIntent: () => intent.current, report: setDbg };
   const stable = useMemo(() => {
     const w = name => (...args) => api.current[name](...args);
     const out = { select: setSelected };
-    ['edit', 'endEdit', 'add', 'addSibling', 'remove', 'startMove', 'reorder', 'pick', 'measure', 'followCaret', 'focusDone', 'focusRow',
+    ['lineAct', 'edit', 'endEdit', 'add', 'addSibling', 'remove', 'startMove', 'reorder', 'pick', 'measure', 'followCaret', 'focusDone', 'focusRow',
       'toggleBoxFold', 'paste', 'clearRows', 'rowDown', 'rowClick', 'rowEnter', 'rowDragStart', 'dragEnd', 'setDrop', 'rowDrop',
       'dragging', 'lastIntent', 'report'].forEach(n => { out[n] = w(n); });
     return out;
   }, []);
   const sibs = useMemo(() => groupItems(items), [items]);
+  const info = useMemo(() => { // depth, colour of the first-level branch and size of every branch (for the zoomed-out titles)
+    const out = new Map();
+    // children of the main box are the "branches": they get the colours
+    const roots = sibs.get(null) || [];
+    roots.forEach(r => {
+      let total = 0;
+      (sibs.get(r.id) || []).forEach((c, k) => {
+        const t = TONES[k % TONES.length];
+        const sub = (id, d) => { let n = 0; (sibs.get(id) || []).forEach(x => { out.set(x.id, { depth: d + 1, tone: t, n: 0 }); n += 1 + sub(x.id, d + 1); }); return n; };
+        const n = sub(c.id, 1);
+        out.set(c.id, { depth: 1, tone: t, n });
+        total += n + 1;
+      });
+      out.set(r.id, { depth: 0, tone: '#9b9a97', n: total });
+    });
+    return out;
+  }, [sibs]);
   const nodeCache = useRef(new Map());
   const nodes = items.filter(i => positions[i.id]).map(i => {
     const pos = positions[i.id];
     const sib = sibs.get(i.parent) || [];
     const k = sib.findIndex(x => x.id === i.id);
     const flags = { top: i.parent === null, selected: selected === i.id,
-      dim: !!(invalid && invalid.has(i.id)), moving: !!moving,
+      dim: !!(invalid && invalid.has(i.id)), moving: !!moving || rowMoving,
       fold: i.fold === undefined ? fold : i.fold,
+      ov: zoomLvl < 0.7 ? zoomLvl : 0, depth: (info.get(i.id) || { depth: 2 }).depth, tone: (info.get(i.id) || { tone: '#9b9a97' }).tone, count: (info.get(i.id) || { n: 0 }).n,
+      menuRow: lineMenuOn && lineMenu.box === i.id ? lineMenu.i : null,
       canUp: k > 0, canDown: k >= 0 && k < sib.length - 1,
       canPaste: selected === i.id && !!clip,
       selRows: rowSel.filter(r => r.startsWith(i.id + '|')).map(r => splitKey(r).i).sort((a, b) => a - b),
@@ -1008,32 +1075,32 @@ export default function App() {
     const sig = JSON.stringify([i.text, flags, pos.x, pos.y]);
     const hit = nodeCache.current.get(i.id);
     if (hit && hit.sig === sig) return hit.node;
-    const node = { id: i.id, type: 'branch', position: { x: pos.x, y: pos.y }, draggable: false, data: { text: i.text, ...flags, ...stable } };
+    const node = { id: i.id, type: 'branch', position: { x: pos.x, y: pos.y }, draggable: false, zIndex: flags.menuRow != null ? 1000 : undefined, data: { text: i.text, ...flags, ...stable } };
     nodeCache.current.set(i.id, { sig, node });
     return node;
   });
   const edges = useMemo(() => items.filter(i => i.parent && positions[i.id] && positions[i.parent]).map(i => ({
     id: 'e-' + i.id, source: i.parent, target: i.id, type: 'smoothstep', pathOptions: { borderRadius: 12 }, style: { stroke: 'rgba(55,53,47,.28)', strokeWidth: 1.5 } })), [items, positions]);
 
-  return <div className={'app' + (active ? ' active' : '') + (moving ? ' moving' : '')}>
+  return <div className={'app' + (active ? ' active' : '') + (moving || rowMoving ? ' moving' : '')}>
     <style>{`
-      :root,html,body{color-scheme:only light;background:#fff}
+      :root,html,body{color-scheme:only light;background:#e3e2de}
       /* React Flow ships a dark palette through color-scheme / light-dark(): that is what turned the canvas black with white dots in dark mode */
       .app .react-flow,.app .react-flow *{color-scheme:light!important}
       *{box-sizing:border-box} html,body,#root{width:100%;height:100%;margin:0}
       body{font-family:ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;-webkit-font-smoothing:antialiased}
       /* Notion-like palette: warm ink, soft grey lines, blue selection */
-      .app{--ink:#37352f;--ink2:rgba(55,53,47,.65);--ink3:rgba(55,53,47,.4);--line:rgba(55,53,47,.16);--soft:rgba(55,53,47,.09);--hover:rgba(55,53,47,.08);--blue:#2383e2;--gray:#f7f6f3;
-        position:relative;height:100vh;height:100dvh;display:flex;flex-direction:column;background:#fff;color:var(--ink);user-select:none;-webkit-user-select:none}
-      .canvas{flex:1;min-height:0;position:relative}
+      .app{--ink:#37352f;--ink2:rgba(55,53,47,.65);--ink3:rgba(55,53,47,.4);--line:rgba(55,53,47,.16);--soft:rgba(55,53,47,.09);--hover:rgba(55,53,47,.08);--blue:#2383e2;--gray:#ecebe7;--card:#f8f7f5;--panel:#efeeea;--canvas:#e3e2de;
+        position:relative;height:100vh;height:100dvh;display:flex;flex-direction:column;background:var(--panel);color:var(--ink);user-select:none;-webkit-user-select:none}
+      .canvas{flex:1;min-height:0;position:relative;background:var(--canvas)}
       /* React Flow hides a box for a moment each time it re-measures it, and a hidden text field loses the text cursor
          (this was the "I have to click again to keep writing" problem). The boxes are never hidden now. */
       .react-flow__node{outline:none!important;visibility:visible!important}
 
       /* Bottom bar */
-      .bar{padding:4px 12px 12px;background:#fff;border-top:1px solid var(--soft);display:flex;flex-wrap:nowrap;align-items:center;gap:4px;overflow:hidden}
+      .bar{padding:4px 12px 12px;background:var(--panel);border-top:1px solid var(--soft);display:flex;flex-wrap:nowrap;align-items:center;gap:4px;overflow:hidden}
       .app.active .bar{box-shadow:inset 0 2px 0 rgba(35,131,226,.55)}
-      .bar button{height:22px;border:1px solid rgba(55,53,47,.12);border-radius:7px;padding:0 8px;background:#fff;cursor:pointer;font-family:inherit;font-size:11.5px;font-weight:500;color:var(--ink2);white-space:nowrap;flex:none;transition:background .1s,color .1s}
+      .bar button{height:22px;border:1px solid rgba(55,53,47,.12);border-radius:7px;padding:0 8px;background:var(--card);cursor:pointer;font-family:inherit;font-size:11.5px;font-weight:500;color:var(--ink2);white-space:nowrap;flex:none;transition:background .1s,color .1s}
       .bar button:hover:not(:disabled){background:var(--hover);color:rgba(55,53,47,.85)}
       .bar button:disabled{opacity:.35;cursor:default}
       .bar .hint{font-size:11.5px;color:#d9730d;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;flex:1}
@@ -1052,7 +1119,7 @@ export default function App() {
       .undotoast span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
       .undotoast button{flex:none;height:22px;padding:0 8px;border:0;border-radius:5px;background:rgba(255,255,255,.16);color:#fff;font-size:12px;cursor:pointer}
       .undotoast button:hover{background:rgba(255,255,255,.28)}
-      .pagemenu{position:absolute;left:8px;bottom:44px;max-width:calc(100% - 16px);z-index:30;display:flex;flex-wrap:wrap;gap:3px;padding:5px;background:#fff;border-radius:10px;box-shadow:rgba(15,15,15,.05) 0 0 0 1px,rgba(15,15,15,.1) 0 3px 6px,rgba(15,15,15,.2) 0 9px 24px}
+      .pagemenu{position:absolute;left:8px;bottom:44px;max-width:calc(100% - 16px);z-index:30;display:flex;flex-wrap:wrap;gap:3px;padding:5px;background:var(--card);border-radius:10px;box-shadow:rgba(15,15,15,.05) 0 0 0 1px,rgba(15,15,15,.1) 0 3px 6px,rgba(15,15,15,.2) 0 9px 24px}
       .pagemenu .tab{height:22px;min-width:24px;padding:0 8px;border:0;border-radius:6px;background:transparent;color:rgba(55,53,47,.5);font-family:inherit;font-size:11.5px;font-weight:500;cursor:pointer;display:flex;align-items:center;justify-content:center;font-variant-numeric:tabular-nums}
       .pagemenu .tab:hover{background:var(--hover)}
       .pagemenu .tab.closepage{margin-left:auto;color:rgba(55,53,47,.45)}
@@ -1062,29 +1129,33 @@ export default function App() {
       .tabinput{width:60px;height:22px;flex:none;border:1px solid var(--blue);box-shadow:0 0 0 2px rgba(35,131,226,.2);border-radius:7px;padding:0 7px;font-family:inherit;font-size:11.5px;outline:none;color:var(--ink)}
 
       /* Help and copy fallback */
-      .help{position:absolute;left:8px;right:8px;top:8px;max-height:calc(100% - 16px);overflow:auto;z-index:20;background:#fff;border-radius:10px;padding:10px 12px;font-size:12.5px;line-height:1.85;color:var(--ink);box-shadow:rgba(15,15,15,.05) 0 0 0 1px,rgba(15,15,15,.1) 0 3px 6px,rgba(15,15,15,.2) 0 9px 24px}
+      .help{position:absolute;left:8px;right:8px;top:8px;max-height:calc(100% - 16px);overflow:auto;z-index:20;background:var(--card);border-radius:10px;padding:10px 12px;font-size:12.5px;line-height:1.85;color:var(--ink);box-shadow:rgba(15,15,15,.05) 0 0 0 1px,rgba(15,15,15,.1) 0 3px 6px,rgba(15,15,15,.2) 0 9px 24px}
       .help b{display:inline-block;min-width:112px;font-weight:600;color:var(--ink2)}
       .xrow{display:flex;gap:6px;margin-top:6px;line-height:1.2}
-      .xrow button{height:24px;padding:0 9px;border:1px solid var(--line);border-radius:6px;background:#fff;color:var(--ink);font:inherit;font-size:12px;cursor:pointer}
+      .xrow button{height:24px;padding:0 9px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--ink);font:inherit;font-size:12px;cursor:pointer}
       .xrow button:hover{background:var(--hover)}
       .xfer input[type=file]{font-size:11px;max-width:150px}
       .help .dbg{margin-top:6px;padding-top:6px;border-top:1px solid var(--soft);font-size:11px;color:var(--ink3);line-height:1.4}
-      .share{padding:8px;background:#fff;border-top:1px solid var(--soft);display:flex;gap:6px;flex-wrap:wrap;align-items:flex-start}
+      .share{padding:8px;background:var(--card);border-top:1px solid var(--soft);display:flex;gap:6px;flex-wrap:wrap;align-items:flex-start}
       .share .sharehint{width:100%;font-size:11.5px;color:var(--ink3)}
       .share textarea{flex:1;min-width:0;height:80px;font:11px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--ink);background:var(--gray);border:1px solid var(--line);border-radius:8px;padding:6px 8px;outline:none;user-select:text;-webkit-user-select:text}
-      .share button{height:22px;border:1px solid var(--line);border-radius:7px;padding:0 8px;background:#fff;cursor:pointer;font-family:inherit;font-size:11.5px;font-weight:500;color:var(--ink2)}
+      .share button{height:22px;border:1px solid var(--line);border-radius:7px;padding:0 8px;background:var(--card);cursor:pointer;font-family:inherit;font-size:11.5px;font-weight:500;color:var(--ink2)}
       .share button:hover{background:var(--hover)}
 
       /* Boxes */
-      .branch{width:240px;min-height:44px;background:#fff;border:1px solid var(--line);border-radius:10px;padding:10px 12px 11px;position:relative;box-shadow:0 1px 2px rgba(15,15,15,.05);transition:border-color .12s,box-shadow .12s}
+      .branch{width:240px;min-height:44px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px 11px;position:relative;box-shadow:0 1px 2px rgba(15,15,15,.05);transition:border-color .12s,box-shadow .12s}
       .branch:hover{border-color:rgba(55,53,47,.3)}
       .branch.root{background:var(--gray)}
       .branch.selected{border-color:var(--blue);box-shadow:0 0 0 1px var(--blue),0 1px 2px rgba(15,15,15,.05)}
       .branch.dim{opacity:.35}
       .moving .branch:not(.dim):hover{border-color:#d9730d;box-shadow:0 0 0 1px #d9730d;cursor:pointer}
       .clamp{position:relative}
-      .dots{position:absolute;right:0;bottom:0;padding-left:26px;font-size:15px;line-height:1.45;font-weight:600;color:var(--ink2);background:linear-gradient(to right,rgba(255,255,255,0),#fff 60%);pointer-events:none}
-      .branch.root .dots{background:linear-gradient(to right,rgba(247,246,243,0),#f7f6f3 60%)}
+      .ovt{position:absolute;inset:0;z-index:4;display:flex;align-items:center;gap:8px;padding:4px 10px;border-radius:10px;border-left:6px solid #9b9a97;background:var(--card);color:var(--ink);font-weight:600;line-height:1.15;overflow:hidden;pointer-events:none}
+      .ovt.d0{font-weight:700;background:var(--gray)} .ovt.d2{font-weight:500}
+      .ovt .ovtx{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+      .ovt .ovn{flex:none;font-size:.5em;font-weight:600;color:var(--ink2);background:var(--soft);border-radius:999px;padding:.1em .6em}
+      .dots{position:absolute;right:0;bottom:0;padding-left:26px;font-size:15px;line-height:1.45;font-weight:600;color:var(--ink2);background:linear-gradient(to right,rgba(248,247,245,0),var(--card) 60%);pointer-events:none}
+      .branch.root .dots{background:linear-gradient(to right,rgba(236,235,231,0),#ecebe7 60%)}
 
       /* Lines inside a box: plain lines and bullet points */
       .row{position:relative;display:flex;align-items:flex-start;border-radius:5px}
@@ -1092,6 +1163,9 @@ export default function App() {
       .row .g{position:absolute;left:-12px;top:0;width:12px;height:21.75px;border-radius:4px;cursor:pointer}
       .row.b .g{left:0;width:15px;display:flex;align-items:center;justify-content:center}
       .row.b .g::before{content:'';width:5px;height:5px;border-radius:50%;background:var(--ink2)}
+      .linemenu{position:absolute;left:24px;top:24px;z-index:30;display:flex;flex-direction:column;min-width:128px;padding:3px;background:var(--card);border:1px solid var(--line);border-radius:8px;box-shadow:rgba(15,15,15,.1) 0 3px 8px,rgba(15,15,15,.15) 0 8px 20px}
+      .linemenu button{height:24px;padding:0 8px;border:0;border-radius:5px;background:transparent;color:var(--ink);font-family:inherit;font-size:12px;text-align:left;cursor:pointer}
+      .linemenu button:hover{background:var(--hover)} .linemenu .del:hover{background:rgba(235,87,87,.12);color:#eb5757}
       .row .g:hover{background:var(--hover)}
       .row .g[draggable=true]{cursor:grab}
       .row.sel{background:rgba(35,131,226,.14)}
@@ -1102,10 +1176,10 @@ export default function App() {
       .row textarea::placeholder{color:var(--ink3)}
       .row textarea::selection{background:rgba(35,131,226,.25)}
 
-      .plus{position:absolute;right:-10px;bottom:-11px;width:22px;height:22px;border-radius:7px;border:1px solid var(--line);background:#fff;color:var(--ink2);cursor:pointer;font-size:15px;line-height:1;padding:0;display:flex;align-items:center;justify-content:center;opacity:.55;box-shadow:0 1px 2px rgba(15,15,15,.08);transition:opacity .12s,background .1s}
+      .plus{position:absolute;right:-10px;bottom:-11px;width:22px;height:22px;border-radius:7px;border:1px solid var(--line);background:var(--card);color:var(--ink2);cursor:pointer;font-size:15px;line-height:1;padding:0;display:flex;align-items:center;justify-content:center;opacity:.55;box-shadow:0 1px 2px rgba(15,15,15,.08);transition:opacity .12s,background .1s}
       .branch:hover .plus,.branch.selected .plus{opacity:1}
       .plus:hover{background:var(--hover);color:var(--ink)}
-      .tools{position:absolute;right:6px;top:-16px;display:flex;gap:2px;z-index:5;background:#fff;border:1px solid var(--line);border-radius:8px;padding:2px;box-shadow:rgba(15,15,15,.1) 0 2px 6px}
+      .tools{position:absolute;right:6px;top:-16px;display:flex;gap:2px;z-index:5;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:2px;box-shadow:rgba(15,15,15,.1) 0 2px 6px}
       .tools button{height:20px;padding:0 7px;border-radius:6px;border:0;background:transparent;color:var(--ink2);cursor:pointer;font-family:inherit;font-size:11.5px;font-weight:500;line-height:1;white-space:nowrap;display:flex;align-items:center;justify-content:center}
       .tools button:hover{background:var(--hover)}
       .tools .del{width:20px;padding:0;color:var(--ink2)}
@@ -1117,24 +1191,29 @@ export default function App() {
       .bar .iconbtn.on{background:var(--hover);color:rgba(55,53,47,.7)}
 
       /* Zoom controls: same pill as the Notion toolbar, hidden until the mouse is over it. The + is on the right. */
-      .app .react-flow__controls{display:flex;flex-direction:row-reverse;gap:1px;padding:2px;background:#fff;border:1px solid var(--line);border-radius:8px;box-shadow:rgba(15,15,15,.1) 0 2px 6px;margin:0 0 6px 12px;opacity:0;transition:opacity .15s ease}
+      .app .react-flow__controls{display:flex;flex-direction:row-reverse;gap:1px;padding:2px;background:var(--card);border:1px solid var(--line);border-radius:8px;box-shadow:rgba(15,15,15,.1) 0 2px 6px;margin:0 0 6px 12px;opacity:0;transition:opacity .15s ease}
       .app .react-flow__controls::before{content:'';position:absolute;inset:-12px;z-index:-1;pointer-events:auto} /* bigger invisible hover zone so it is easy to find */
       .app .react-flow__controls:hover,.app .react-flow__controls:focus-within{opacity:1}
       @media (hover:none){.app .react-flow__controls{opacity:1}} /* touch screens have no hover */
       .app .react-flow__controls-button{position:relative;z-index:1;width:24px;height:22px;border:0;border-radius:5px;background:transparent;color:var(--ink2);padding:0;display:flex;align-items:center;justify-content:center;cursor:pointer}
+      .app .react-flow__controls-button .cglyph{font-size:14px;line-height:1}
       .app .react-flow__controls-button:hover{background:var(--hover);color:var(--ink)}
       .app .react-flow__controls-button:disabled{opacity:.35;cursor:default;background:transparent}
       .app .react-flow__controls-button svg{width:10px;height:10px;max-width:10px;max-height:10px;fill:currentColor}
     `}</style>
     <div className="canvas" onScrollCapture={stopScroll} onDragOver={onCanvasDragOver}>
-      <ReactFlow key={current} colorMode="light" nodes={nodes} edges={edges} nodeTypes={TYPES}
+      <ReactFlow key={current} nodes={nodes} edges={edges} nodeTypes={TYPES}
         defaultViewport={{ x: 6, y: 42, zoom: 1 }} minZoom={0.3} maxZoom={1.6}
         onInit={inst => { rf.current = inst; }}
+        onMove={(_, vp) => { const z = Math.round(vp.zoom * 20) / 20; setZoomLvl(p => (p === z ? p : z)); }}
         onPaneClick={() => clearRows()}
         nodesDraggable={false} nodesConnectable={false} disableKeyboardA11y deleteKeyCode={null} selectionKeyCode={null} multiSelectionKeyCode={null} selectionOnDrag={false}
         panOnScroll={active} preventScrolling={active} panOnScrollSpeed={1} zoomOnScroll={false}
         zoomOnDoubleClick={false} panOnDrag proOptions={{ hideAttribution: true }}>
-        <Background gap={24} size={1.3} color="#e6e5e1" /><Controls showInteractive={false} orientation="horizontal" />
+        <Background gap={24} size={1.3} color="#cac9c4" /><Controls showInteractive={false} orientation="horizontal">
+          <ControlButton title="Redo (Ctrl+Y)" disabled={!future.current.length} onClick={redo}><span className="cglyph">↷</span></ControlButton>
+          <ControlButton title="Undo (Ctrl+Z)" disabled={!past.current.length} onClick={undo}><span className="cglyph">↶</span></ControlButton>
+        </Controls>
       </ReactFlow>
       {help && <div className="help" onClick={() => setHelp(false)}>
         <div><b>Tab / Shift+Tab</b>next / previous box</div>
@@ -1148,6 +1227,8 @@ export default function App() {
         <div><b>Ctrl+A</b>select the line's text, again: select all lines of the box</div>
         <div><b>Click a line's dot</b>select a line (Shift: range, Ctrl: add; or hold and sweep)</div>
         <div><b>Drag selected</b>move the selected lines inside or to another box</div>
+        <div><b>Click a line dot</b>small menu: Move to… (then click the destination box), Duplicate, Copy, Delete</div>
+        <div><b>Zoom out</b>boxes turn into big titles (colour = first-level branch, number = boxes below it)</div>
         <div><b>Alt+↑ ↓</b>move the selected line(s) up / down in their box</div>
         <div><b>Ctrl+C / X / V</b>copy / cut / paste lines, or a whole branch (works between pages)</div>
         <div><b>C</b>copy this page as a text tree</div>
@@ -1199,9 +1280,10 @@ export default function App() {
         <span className="hint">Click the new parent box</span>
         <button onClick={() => reparent(moving, null)}>Main level</button>
         <button onClick={() => setMoving(null)}>Cancel</button>
+      </> : rowMoving ? <>
+        <span className="hint">Click the box to move the line(s) to</span>
+        <button onClick={() => setRowMoving(false)}>Cancel</button>
       </> : <>
-        <button title="Undo (Ctrl+Z)" disabled={!past.current.length} onClick={undo}>↶</button>
-        <button title="Redo (Ctrl+Y)" disabled={!future.current.length} onClick={redo}>↷</button>
         <div className="pager">
           {pages.length > 1 && <button className="arrow" title="Previous page ([)" onClick={() => stepPage(-1)}>‹</button>}
           <button className={'pagelabel' + (pageMenu ? ' open' : '')} title="All pages" onClick={() => setPageMenu(o => !o)}>
