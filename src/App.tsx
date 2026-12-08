@@ -1,6 +1,6 @@
 // @ts-nocheck
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-// BranchLab v1.7
+// BranchLab v1.8
 import { flushSync } from 'react-dom';
 import { ReactFlow, Background, Controls, Handle, Position } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
@@ -10,7 +10,7 @@ const OLD_KEY = 'branchlab-notion-v2'; // single-page storage of earlier version
 // Without ?m the default map is used, exactly as before, so nothing already saved is touched.
 const MAP = (() => { try { return (new URLSearchParams(window.location.search).get('m') || '').replace(/[^\w-]/g, '').slice(0, 64); } catch { return ''; } })();
 const KEY = MAP ? 'branchlab-pages-v1:' + MAP : 'branchlab-pages-v1';
-const VERSION = '1.7';
+const VERSION = '1.8';
 const FOLD_KEY = 'branchlab-fold';
 // ---------- Maps and sync (v1.4) ----------
 // Every map is one localStorage entry. With a sync code every map is also kept online (api/sync.mjs, Upstash Redis) so every computer sees them.
@@ -99,14 +99,35 @@ const BUL = '• ';
 // and one colour: r red, o orange, g green, l blue. Old maps have no prefix, so they are read exactly as before.
 const FMT_ORDER = 'biusrogl';
 const COLORS = 'rogl';
-const FMT_RE = /^¦([biusrogl]+)¦/;
+const FMT_RE = /^¦([>biusrogl]+)¦/; // each > in the prefix is one indent level of a bullet (v1.8)
 const fmtStr = set => FMT_ORDER.split('').filter(c => set.has(c)).join('');
 const parseRows = text => String(text == null ? '' : text).split('\n').map(l0 => {
-  const m = FMT_RE.exec(l0), f = m ? m[1] : '', l = m ? l0.slice(m[0].length) : l0;
-  return l.startsWith(BUL) ? { b: true, t: l.slice(BUL.length), f } : l === '•' ? { b: true, t: '', f } : { b: false, t: l, f };
+  const m = FMT_RE.exec(l0), tag = m ? m[1] : '', f = tag.replace(/>/g, ''), lv = Math.min(3, (tag.match(/>/g) || []).length), l = m ? l0.slice(m[0].length) : l0;
+  return l.startsWith(BUL) ? { b: true, t: l.slice(BUL.length), f, lv } : l === '•' ? { b: true, t: '', f, lv } : { b: false, t: l, f, lv: 0 };
 });
-const joinRows = rows => rows.map(r => (r.f ? '¦' + r.f + '¦' : '') + (r.b ? BUL : '') + r.t).join('\n');
-const rowsText = rows => rows.map(r => (r.b ? BUL : '') + r.t).join('\n'); // plain text for the clipboard: no format
+const joinRows = rows => rows.map(r => { const tag = (r.b ? '>'.repeat(Math.min(3, r.lv || 0)) : '') + (r.f || ''); return (tag ? '¦' + tag + '¦' : '') + (r.b ? BUL : '') + r.t; }).join('\n');
+const rowsText = rows => rows.map(r => (r.b ? '  '.repeat(r.lv || 0) + BUL : '') + r.t).join('\n'); // plain text for the clipboard: indent with spaces, no format
+// Real indent level of every line: a bullet can only sit one level deeper than the bullet above it (the first bullet under the title: level 0)
+const effLevels = rows => {
+  const out = [];
+  rows.forEach((r, i) => {
+    if (i === 0 || !r.b) { out.push(0); return; }
+    const cap = i > 1 && rows[i - 1].b ? out[i - 1] + 1 : 0;
+    out.push(Math.min(3, r.lv || 0, cap));
+  });
+  return out;
+};
+// Indents (+1) or outdents (-1) the given lines only (their sub-lines keep their own level and follow by the rule above)
+const shiftLevels = (rows, idxs, d) => {
+  const nr = rows.map(r => ({ ...r }));
+  for (const i of idxs.slice().sort((a, b) => a - b)) {
+    if (i === 0 || !nr[i] || !nr[i].b) continue;
+    const e = effLevels(nr);
+    nr[i].lv = d > 0 ? Math.min(3, e[i] + 1, i > 1 && nr[i - 1].b ? e[i - 1] + 1 : 0) : Math.max(0, e[i] - 1);
+  }
+  return { rows: nr, changed: joinRows(nr) !== joinRows(rows) };
+};
+const isHr = (r, i) => i > 0 && !r.b && r.t === '---'; // a line made of three dashes is a divider line (v1.8)
 const keyOf = (box, i) => box + '|' + i;
 const splitKey = k => { const p = k.lastIndexOf('|'); return { box: k.slice(0, p), i: +k.slice(p + 1) }; };
 
@@ -243,7 +264,12 @@ function Branch({ id, data }) {
     const ta = e.target, cur = rows[i];
     const v = ta.value.replace(/\r?\n/g, ' ');
     if (i > 0 && !cur.b && /^[-*] /.test(v) && !/^[-*] /.test(cur.t)) { // (the title line never becomes a bullet) // typing "- " or "* " starts a bullet, like in Notion
-      const nr = rows.slice(); nr[i] = { b: true, t: v.slice(2), f: cur.f }; edit(nr, i, 0); return;
+      const nr = rows.slice(); nr[i] = { b: true, t: v.slice(2), f: cur.f, lv: 0 }; edit(nr, i, 0); return;
+    }
+    if (i > 0 && !cur.b && v === '---' && cur.t !== '---') { // three dashes become a divider line, the cursor moves to a new line under it (like Notion)
+      const nr = rows.slice(); nr[i] = { b: false, t: '---', f: '', lv: 0 };
+      nr.splice(i + 1, 0, { b: false, t: '', f: '', lv: 0 });
+      edit(nr, i + 1, 0); return;
     }
     const nr = rows.slice(); nr[i] = { ...cur, t: v };
     watch(ta);
@@ -254,16 +280,32 @@ function Branch({ id, data }) {
     if (e.nativeEvent.isComposing) return;
     const ta = e.currentTarget, cur = rows[i], s = ta.selectionStart, en = ta.selectionEnd, k = e.key;
     const plain = !e.ctrlKey && !e.metaKey && !e.altKey;
+    if (k === 'Tab' && plain && i > 0 && cur.b) { // Tab / Shift+Tab on a bullet line: indent / outdent it (smaller bullet), like Notion
+      e.preventDefault(); e.stopPropagation();
+      const r = shiftLevels(rows, [i], e.shiftKey ? -1 : 1);
+      if (r.changed) edit(r.rows, i, s);
+      return;
+    }
+    if (isHr(cur, i)) { // the divider line itself: Backspace / Delete remove it, Enter adds a line under it
+      if (k === 'Backspace' || k === 'Delete') { e.preventDefault(); const nr = rows.slice(); nr.splice(i, 1); const j = Math.min(i - 1, nr.length - 1); edit(nr, j, nr[j].t.length); return; }
+      if (k === 'Enter' && plain) { e.preventDefault(); const nr = rows.slice(); nr.splice(i + 1, 0, { b: false, t: '', f: '', lv: 0 }); edit(nr, i + 1, 0); return; }
+    }
     if (k === 'Enter' && plain) { // Enter = new bullet point, like in Notion (Shift+Enter = new line without bullet)
       e.preventDefault();
-      if (cur.b && cur.t === '') { const nr = rows.slice(); nr[i] = { b: false, t: '', f: cur.f }; edit(nr, i, 0); return; } // empty bullet + Enter leaves the list
+      if (cur.b && cur.t === '') { // empty bullet + Enter: first one level out, then out of the list
+        const nr = lvs[i] > 0 ? shiftLevels(rows, [i], -1).rows : rows.map((r, j) => (j === i ? { b: false, t: '', f: cur.f, lv: 0 } : r));
+        edit(nr, i, 0); return;
+      }
       const nr = rows.slice();
       nr[i] = { ...cur, t: ta.value.slice(0, s) };
-      nr.splice(i + 1, 0, { b: !e.shiftKey, t: ta.value.slice(en), f: cur.f });
+      nr.splice(i + 1, 0, { b: !e.shiftKey, t: ta.value.slice(en), f: cur.f, lv: cur.b && !e.shiftKey ? lvs[i] : 0 });
       edit(nr, i + 1, 0);
     } else if (k === 'Backspace' && s === 0 && en === 0 && plain) {
-      if (cur.b) { e.preventDefault(); const nr = rows.slice(); nr[i] = { ...cur, b: false }; edit(nr, i, 0); }
+      if (cur.b) { e.preventDefault(); const nr = lvs[i] > 0 ? shiftLevels(rows, [i], -1).rows : rows.map((r, j) => (j === i ? { ...cur, b: false, lv: 0 } : r)); edit(nr, i, 0); } // first outdent, then drop the bullet
+      else if (i > 1 && isHr(rows[i - 1], i - 1)) { e.preventDefault(); const nr = rows.slice(); nr.splice(i - 1, 1); edit(nr, i - 1, 0); } // the divider above goes first
       else if (i > 0) { e.preventDefault(); const nr = rows.slice(); const p = rows[i - 1]; nr[i - 1] = { ...p, t: p.t + cur.t }; nr.splice(i, 1); edit(nr, i - 1, p.t.length); }
+    } else if (k === 'Delete' && s === ta.value.length && en === s && i < rows.length - 1 && plain && isHr(rows[i + 1], i + 1)) {
+      e.preventDefault(); const nr = rows.slice(); nr.splice(i + 1, 1); edit(nr, i, s); // the divider below is removed, not merged into the text
     } else if (k === 'Delete' && s === ta.value.length && en === s && i < rows.length - 1 && plain) {
       e.preventDefault(); const nr = rows.slice(); nr[i] = { ...cur, t: cur.t + rows[i + 1].t }; nr.splice(i + 1, 1); edit(nr, i, cur.t.length);
     } else if ((k === 'ArrowUp' || k === 'ArrowDown') && !e.shiftKey && plain) {
@@ -283,17 +325,18 @@ function Branch({ id, data }) {
     if (!/\n/.test(txt)) return;
     e.preventDefault();
     const ta = e.currentTarget, cur = rows[i];
-    const lines = txt.replace(/\r/g, '').split('\n').map(l => l.replace(/\s+$/, '')).map(l => ({ b: /^\s*[•\-*]\s/.test(l), t: l.replace(/^\s*[•\-*]\s+/, ''), f: cur.f }));
+    const lines = txt.replace(/\r/g, '').split('\n').map(l => l.replace(/\s+$/, '')).map(l => ({ b: /^\s*[•\-*]\s/.test(l), t: l.replace(/^\s*[•\-*]\s+/, ''), f: cur.f, lv: /^\s*[•\-*]\s/.test(l) ? Math.min(3, Math.floor(l.match(/^\s*/)[0].replace(/\t/g, '  ').length / 2)) : 0 }));
     const before = ta.value.slice(0, ta.selectionStart), after = ta.value.slice(ta.selectionEnd);
     const nr = rows.slice();
     nr[i] = { ...cur, t: before + lines[0].t };
-    const tail = lines.slice(1).map(l => ({ b: true, t: l.t, f: cur.f }));
+    const tail = lines.slice(1).map(l => ({ b: true, t: l.t, f: cur.f, lv: l.lv }));
     const endLen = tail[tail.length - 1].t.length;
     tail[tail.length - 1].t += after;
     nr.splice(i + 1, 0, ...tail);
     edit(nr, i + tail.length, endLen);
   };
 
+  const lvs = effLevels(rows);
   const dropCls = i => data.drop && data.drop.idx === i ? (data.drop.after ? ' drop-after' : ' drop-before') : '';
   const cls = 'branch' + (data.top ? ' root' : '') + (data.selected ? ' selected' : '') + (data.dim ? ' dim' : '') + (data.linkTo ? ' linkto' : '');
   // Which formats are on for the lines a format button would change (selected lines, else the line you write in, else the whole box)
@@ -320,7 +363,7 @@ function Branch({ id, data }) {
         {rows.map((r, i) => {
           const fr = data.focusReq;
           const mine = fr && (fr.row === 'last' ? i === rows.length - 1 : fr.row === i);
-          return <div key={i} className={'row' + (i === 0 ? ' title' + (rows.length > 1 ? ' hasbody' : '') : r.b ? ' b' : '') + (selSet.has(i) ? ' sel' : '') + dropCls(i)}
+          return <div key={i} className={'row' + (i === 0 ? ' title' + (rows.length > 1 ? ' hasbody' : '') : r.b ? ' b lv' + lvs[i] : isHr(r, i) ? ' hr' : '') + (selSet.has(i) ? ' sel' : '') + dropCls(i)} style={r.b && i > 0 ? { '--lv': lvs[i] } : undefined}
             onPointerEnter={() => data.rowEnter(id, i)}
             onDragOver={e => { if (!data.dragging()) return; e.preventDefault(); e.stopPropagation(); const b = e.currentTarget.getBoundingClientRect(); data.setDrop(id, i, e.clientY > b.top + b.height / 2); }}
             onDrop={e => { if (!data.dragging()) return; e.preventDefault(); e.stopPropagation(); const b = e.currentTarget.getBoundingClientRect(); data.rowDrop(id, i, e.clientY > b.top + b.height / 2); }}>
@@ -329,7 +372,7 @@ function Branch({ id, data }) {
               onClick={e => { e.nativeEvent.__g = true; data.rowClick(id, i, e); }}
               onDragStart={e => { data.rowDragStart(id, i, e, e.currentTarget.closest('.row')); }}
               onDragEnd={() => data.dragEnd()} />
-            <Area className={'nodrag nopan' + (r.f ? ' ' + r.f.split('').map(c => 'f' + c).join(' ') : '')} value={r.t} spellCheck={false} aria-label={i === 0 ? 'Title' : 'Branch text'} placeholder={i === 0 ? 'Untitled' : ''}
+            <Area className={'nodrag nopan' + (r.f ? ' ' + r.f.split('').map(c => 'f' + c).join(' ') : '')} value={r.t} spellCheck={false} readOnly={isHr(r, i)} aria-label={i === 0 ? 'Title' : isHr(r, i) ? 'Divider' : 'Branch text'} placeholder={i === 0 ? 'Untitled' : ''}
               reqSeq={mine ? fr.seq : 0} reqPos={mine ? fr.pos : null}
               onFocusDone={(a, seq) => { data.focusDone(seq); last.current = { el: a, caret: [a.selectionStart, a.selectionEnd] }; follow(a); }}
               onChange={e => onChange(e, i)} onKeyDown={e => onKey(e, i)} onPaste={e => onPaste(e, i)}
@@ -1014,6 +1057,18 @@ export default function App() {
     if (refocus) { const s = splitKey(newSel.find(k => splitKey(k).box === refocus.box)); fr(refocus.box, s.i, refocus.pos); }
     else setRowSel(newSel);
   };
+  const indentRows = d => {
+    const { byBox, sel } = selInfo();
+    if (!sel.length) return;
+    const map = new Map(); let any = false;
+    for (const b of new Set(sel.map(x => x.box))) {
+      const r = shiftLevels(byBox.get(b), sel.filter(x => x.box === b).map(x => x.i), d);
+      if (r.changed) { map.set(b, r.rows); any = true; }
+    }
+    if (!any) return;
+    commit(); typing.current = null;
+    writeBoxes(map);
+  };
   const deleteRows = () => {
     const { byBox, sel } = selInfo();
     if (!sel.length) return;
@@ -1254,6 +1309,7 @@ export default function App() {
       else setSelected(null);
       return;
     }
+    if (k === 'Tab' && rowSel.length && !typingNow) { e.preventDefault(); indentRows(e.shiftKey ? -1 : 1); return; } // selected lines: indent / outdent them
     if (k === 'Tab') { e.preventDefault(); if (typingNow) { intent.current = Date.now(); t.blur(); } go(e.shiftKey ? -1 : 1, true); return; }
     if (typingNow) return;
     if (rowSel.length && (k === 'Delete' || k === 'Backspace')) { e.preventDefault(); deleteRows(); return; }
@@ -1438,10 +1494,19 @@ export default function App() {
 
       /* Lines inside a box: plain lines and bullet points */
       .row{position:relative;display:flex;align-items:flex-start;border-radius:5px}
-      .row.b{padding-left:15px}
+      .row.b{padding-left:calc(15px + var(--lv, 0) * 17px)}
       .row .g{position:absolute;left:-12px;top:0;bottom:0;width:12px;border-radius:4px;cursor:grab;user-select:none;-webkit-user-select:none}
-      .row.b .g{left:-5px;width:20px;display:flex;align-items:flex-start;padding:0 0 0 5px;box-sizing:border-box;justify-content:center}
+      .row.b .g{left:calc(-5px + var(--lv, 0) * 17px);width:20px;display:flex;align-items:flex-start;padding:0 0 0 5px;box-sizing:border-box;justify-content:center}
       .row.b .g::before{content:'';flex:none;margin:8.4px 0 0 0;width:5px;height:5px;border-radius:50%;background:var(--ink2)}
+      .row.b.lv1 .g::before{width:4px;height:4px;margin-top:8.9px;background:var(--ink3)}
+      .row.b.lv2 .g::before{width:4px;height:4px;margin-top:8.9px;background:transparent;box-shadow:inset 0 0 0 1px var(--ink3)}
+      .row.b.lv3 .g::before{width:3px;height:3px;margin-top:9.4px;border-radius:1px;background:var(--ink3)}
+      /* Divider line (a line made of ---) */
+      .row.hr textarea{color:transparent;caret-color:transparent;cursor:default;user-select:none;-webkit-user-select:none}
+      .row.hr textarea::selection{background:transparent}
+      .row.hr::after{content:'';position:absolute;left:0;right:0;top:50%;border-top:1px solid rgba(55,53,47,.24);pointer-events:none}
+      .row.hr:focus-within{background:var(--hover)}
+      .row.hr:focus-within::after{border-top-color:rgba(55,53,47,.55)}
       .row .g:hover{background:var(--hover)}
       .row .g:active{cursor:grabbing}
       .sweeping .row textarea{user-select:none;-webkit-user-select:none;cursor:default}
@@ -1521,6 +1586,8 @@ export default function App() {
         <div><b>Ctrl+A</b>select the line's text, again: select all lines of the box</div>
         <div><b>Press in a line, hold, move over other lines</b>selects whole lines (inside one text line it is a normal text selection)</div>
         <div><b>Click a line's dot</b>select that line (Shift: range, Ctrl: add)</div>
+        <div><b>Tab / Shift+Tab</b>on a bullet line (or on selected lines): indent / outdent it, the bullet gets smaller</div>
+        <div><b>- - -</b>typed on an empty line (three dashes) makes a divider line; Backspace removes it</div>
         <div><b>Drag a line's dot</b>moves that line, or all the selected lines when it is one of them (a blue label shows how many)</div>
         <div><b>Alt+↑ ↓</b>move the selected line(s) up / down in their box</div>
         <div><b>Ctrl+C / X / V</b>copy / cut / paste lines, or a whole branch (works between pages)</div>
