@@ -1,6 +1,6 @@
 // @ts-nocheck
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-// BranchLab v1.8
+// BranchLab v1.9
 import { flushSync } from 'react-dom';
 import { ReactFlow, Background, Controls, Handle, Position } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
@@ -10,13 +10,15 @@ const OLD_KEY = 'branchlab-notion-v2'; // single-page storage of earlier version
 // Without ?m the default map is used, exactly as before, so nothing already saved is touched.
 const MAP = (() => { try { return (new URLSearchParams(window.location.search).get('m') || '').replace(/[^\w-]/g, '').slice(0, 64); } catch { return ''; } })();
 const KEY = MAP ? 'branchlab-pages-v1:' + MAP : 'branchlab-pages-v1';
-const VERSION = '1.8';
+const VERSION = '1.9';
 const FOLD_KEY = 'branchlab-fold';
 // ---------- Maps and sync (v1.4) ----------
 // Every map is one localStorage entry. With a sync code every map is also kept online (api/sync.mjs, Upstash Redis) so every computer sees them.
 const PFX = 'branchlab-pages-v1';
 const SYNC_KEY = 'branchlab-sync-code';
 const keyFor = m => (m ? PFX + ':' + m : PFX);
+const delKeyFor = m => 'branchlab-del-v1:' + (m || '_default'); // this computer deleted that map at that time (sent to the server, then forgotten)
+const localTombs = () => { const out = []; try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k && k.startsWith('branchlab-del-v1:')) { const n = k.slice(17); out.push(n === '_default' ? '' : n); } } } catch {} return out; };
 const tsKeyFor = m => 'branchlab-ts-v1' + (m ? ':' + m : ''); // when this map was last changed on this computer (or last received)
 const getCode = () => { try { return localStorage.getItem(SYNC_KEY) || ''; } catch { return ''; } };
 const readStore = m => { try { const v = JSON.parse(localStorage.getItem(keyFor(m))); return v && Array.isArray(v.pages) ? v : null; } catch { return null; } };
@@ -41,7 +43,7 @@ const cleanStore = st => {
     if (!st || !Array.isArray(st.pages)) return null;
     const pages = normPages(st.pages.filter(p => p && p.id && validItems(p.items)));
     if (!pages.length) return null;
-    return { pages, current: pages.some(p => p.id === st.current) ? st.current : pages[0].id, title: typeof st.title === 'string' ? st.title : '' };
+    return { pages, current: pages.some(p => p.id === st.current) ? st.current : pages[0].id, title: typeof st.title === 'string' ? st.title : '', ...(typeof st.rank === 'number' ? { rank: st.rank } : {}) };
   } catch { return null; }
 };
 const callApi = async (body, keepalive) => {
@@ -71,7 +73,7 @@ function load() {
   try {
     const raw = JSON.parse(localStorage.getItem(KEY));
     const pages = raw && Array.isArray(raw.pages) ? normPages(raw.pages.filter(p => p && p.id && validItems(p.items))) : [];
-    if (pages.length) return { pages, current: pages.some(p => p.id === raw.current) ? raw.current : pages[0].id, title: typeof raw.title === 'string' ? raw.title : '' };
+    if (pages.length) return { pages, current: pages.some(p => p.id === raw.current) ? raw.current : pages[0].id, title: typeof raw.title === 'string' ? raw.title : '', ...(typeof raw.rank === 'number' ? { rank: raw.rank } : {}) };
   } catch {}
   try { // first launch of the multi-page version: the old single map becomes page 1 (default map only)
     if (MAP) throw 0;
@@ -665,15 +667,15 @@ export default function App() {
   const refreshMaps = remote => {
     if (remote) remoteMaps.current = remote;
     const by = new Map();
-    for (const x of remoteMaps.current) by.set(x.m, { m: x.m, title: x.title || (x.m ? 'Map ' + x.m.slice(0, 6) : 'Main map') });
+    for (const x of remoteMaps.current) if (!x.deleted) by.set(x.m, { m: x.m, title: x.title || (x.m ? 'Map ' + x.m.slice(0, 6) : 'Main map'), rank: typeof x.rank === 'number' ? x.rank : undefined });
     for (const m of localMaps()) {
       const st = readStore(m);
       if (!st) continue;
       if (m !== MAP && isDefaultStore(st) && !(+localStorage.getItem(tsKeyFor(m)))) { if (!by.has(m)) continue; }
-      else by.set(m, { m, title: mapTitle(st, m) });
+      else by.set(m, { m, title: mapTitle(st, m), rank: typeof st.rank === 'number' ? st.rank : undefined });
     }
-    by.set(MAP, { m: MAP, title: mapTitle(storeRef.current, MAP) });
-    setMaps(Array.from(by.values()).sort((a, b) => (a.m === MAP ? -1 : b.m === MAP ? 1 : a.title.localeCompare(b.title))));
+    by.set(MAP, { m: MAP, title: mapTitle(storeRef.current, MAP), rank: typeof storeRef.current.rank === 'number' ? storeRef.current.rank : undefined });
+    setMaps(Array.from(by.values()).sort((a, b) => ((a.rank ?? 1e9) - (b.rank ?? 1e9)) || a.title.localeCompare(b.title)));
   };
   // Replaces what is on screen by a store that came from the server
   const applyRemote = st => {
@@ -699,12 +701,23 @@ export default function App() {
     const key = keyFor(m), tkey = tsKeyFor(m);
     const local = readStore(m), lts = +localStorage.getItem(tkey) || 0;
     const untouched = (!local || isDefaultStore(local)) && lts === 0;
+    const dts = +localStorage.getItem(delKeyFor(m)) || 0;
     const r = await callApi({ action: 'get', map: m });
+    if (dts) { // this computer deleted the map: tell the server, unless it was edited somewhere else after that
+      if (!r.found || r.deleted || r.ts <= dts) { await callApi({ action: 'delete', map: m, ts: dts }); try { localStorage.removeItem(delKeyFor(m)); } catch {} return 'deleted'; }
+      try { localStorage.removeItem(delKeyFor(m)); } catch {}
+    }
     const sendLocal = async () => {
       const ts = lts || Date.now();
       try { localStorage.setItem(tkey, String(ts)); } catch {}
       await callApi({ action: 'put', map: m, store: local, ts, title: mapTitle(local, m) });
     };
+    if (!r.found && r.deleted) { // deleted on another computer
+      if (m === MAP || (!untouched && lts > r.ts)) { if (untouched) return 'same'; try { localStorage.setItem(tkey, String(Date.now())); } catch {} await sendLocal(); return 'pushed'; } // never remove the map you are looking at; a map edited after the deletion stays
+      if (local) { try { localStorage.setItem('branchlab-bak-v1:' + (m || '_default'), JSON.stringify(local)); } catch {} }
+      try { localStorage.removeItem(key); localStorage.removeItem(tkey); } catch {}
+      return 'deleted';
+    }
     if (!r.found) { if (untouched) return 'same'; await sendLocal(); return 'pushed'; }
     if (untouched || r.ts > lts) {
       const st = cleanStore(r.store);
@@ -722,7 +735,7 @@ export default function App() {
     syncing.current = true; setSyncState('busy');
     try {
       const rl = await callApi({ action: 'list' });
-      const names = [MAP, ...Array.from(new Set([...localMaps(), ...(rl.maps || []).map(x => x.m)])).filter(x => x !== MAP)];
+      const names = [MAP, ...Array.from(new Set([...localMaps(), ...localTombs(), ...(rl.maps || []).filter(x => !x.deleted || localStorage.getItem(keyFor(x.m))).map(x => x.m)])).filter(x => x !== MAP)];
       for (const m of names) { try { await reconcile(m); } catch (e) { if (m === MAP) throw e; } }
       const rl2 = await callApi({ action: 'list' });
       setSyncState('ok'); refreshMaps(rl2.maps || []);
@@ -750,6 +763,79 @@ export default function App() {
     window.location.href = u.toString();
   };
   const newMap = () => goMap('m' + Math.random().toString(36).slice(2, 10));
+  const [confirmDel, setConfirmDel] = useState(null); // map waiting for the "Delete" confirmation
+  const [notice, setNotice] = useState('');
+  const dnd = useRef(null);
+  const [dropKey, setDropKey] = useState(null);
+  useEffect(() => { if (!notice) return; const t = setTimeout(() => setNotice(''), 4500); return () => clearTimeout(t); }, [notice]);
+  // Changes another map that is stored on this computer (rank, pages) and sends it online
+  const patchMapLocal = (m, fn) => {
+    const st = readStore(m);
+    if (!st) return false;
+    const next = fn(st), ts = Date.now();
+    try { localStorage.setItem(keyFor(m), JSON.stringify(next)); localStorage.setItem(tsKeyFor(m), String(ts)); } catch {}
+    if (getCode()) callApi({ action: 'put', map: m, store: next, ts, title: mapTitle(next, m) }).catch(() => {}); // if it fails, the next sync sends the newer copy
+    return true;
+  };
+  const askDeleteMap = m => {
+    const st = m === MAP ? storeRef.current : readStore(m);
+    const mp = maps.find(x => x.m === m);
+    setConfirmDel({ m, title: mp ? mp.title : mapTitle(st, m), count: st ? st.pages.length : 0 });
+    setPageMenu(false); setSyncOpen(false);
+  };
+  const doDeleteMap = async () => {
+    const m = confirmDel.m;
+    const st = m === MAP ? storeRef.current : readStore(m), ts = Date.now();
+    if (st) { try { localStorage.setItem('branchlab-bak-v1:' + (m || '_default'), JSON.stringify(st)); } catch {} } // last safety copy, never shown in the app
+    if (m === MAP) { dirty.current = false; clearTimeout(pushTimer.current); }
+    try { localStorage.removeItem(keyFor(m)); localStorage.removeItem(tsKeyFor(m)); localStorage.setItem(delKeyFor(m), String(ts)); } catch {}
+    setConfirmDel(null);
+    if (getCode()) { try { await callApi({ action: 'delete', map: m, ts }); localStorage.removeItem(delKeyFor(m)); } catch {} }
+    remoteMaps.current = remoteMaps.current.filter(x => x.m !== m);
+    if (m === MAP) {
+      const next = maps.find(x => x.m !== m);
+      if (next) goMap(next.m); else if (m === '') window.location.reload(); else goMap('');
+    } else { refreshMaps(); setNotice('Map deleted.'); }
+  };
+  // Pages: put one before another, or into another map
+  const reorderPage = (id, toId) => {
+    if (id === toId) return;
+    commit();
+    setStore(s => {
+      const arr = s.pages.slice(), a = arr.findIndex(p => p.id === id), b = arr.findIndex(p => p.id === toId);
+      if (a < 0 || b < 0) return s;
+      const [x] = arr.splice(a, 1); arr.splice(b, 0, x);
+      return { ...s, pages: arr };
+    });
+  };
+  const movePageToMap = (pageId, tm) => {
+    if (tm === MAP) return;
+    if (pages.length <= 1) { setNotice('A map keeps at least one page.'); return; }
+    const pg = pages.find(p => p.id === pageId);
+    if (!pg) return;
+    const ok = patchMapLocal(tm, s => ({ ...s, pages: [...s.pages, { ...pg, id: s.pages.some(p => p.id === pg.id) ? crypto.randomUUID() : pg.id }] }));
+    if (!ok) { setNotice('Open that map once first: it is not on this computer yet.'); return; }
+    commit();
+    const idx = pages.findIndex(p => p.id === pageId), rest = pages.filter(p => p.id !== pageId);
+    const nextCurrent = pageId === current ? rest[Math.max(0, idx - 1)].id : current;
+    if (nextCurrent !== current) resetView();
+    setStore(s => ({ ...s, pages: rest, current: nextCurrent }));
+    const mp = maps.find(x => x.m === tm);
+    setNotice('Page moved to “' + (mp ? mp.title : 'the map') + '”.');
+  };
+  // Maps: the order is saved as a rank inside each map (so it is the same on every computer)
+  const reorderMaps = (from, to) => {
+    const list = maps.map(x => x.m), a = list.indexOf(from), b = list.indexOf(to);
+    if (a < 0 || b < 0 || a === b) return;
+    list.splice(a, 1); list.splice(b, 0, from);
+    const ranked = list.map((m, i) => ({ ...maps.find(x => x.m === m), rank: i }));
+    for (const x of ranked) {
+      const before = maps.find(y => y.m === x.m);
+      if (before.rank === x.rank) continue;
+      if (x.m === MAP) setStore(s => ({ ...s, rank: x.rank })); else patchMapLocal(x.m, s => ({ ...s, rank: x.rank }));
+    }
+    setMaps(ranked);
+  };
   const finishMapRename = () => { const t = draftMap.trim().slice(0, 40); setStore(s => ({ ...s, title: t })); setRenamingMap(false); };
   const exportAll = async () => {
     const list = localMaps().map(m => ({ m, ts: +localStorage.getItem(tsKeyFor(m)) || 0, store: readStore(m) })).filter(x => x.store && (x.m === MAP || !isDefaultStore(x.store)));
@@ -876,13 +962,27 @@ export default function App() {
   const reset = () => { commit(); resetView(); setItems(makeStart()); };
   // Changes the parent of a branch (with all its descendants) without deleting anything
   const reparent = (id, newParent) => {
+    if (id === newParent) return;
     commit(); typing.current = null;
     setItems(old => {
       const moved = old.find(i => i.id === id);
       if (!moved) return old;
-      const { links: ls, ...rest } = moved;
+      let list = old, order = null;
+      if (newParent && descendants(old, id).has(newParent)) {
+        // The target sits inside the moved branch: it takes the place of the moved box (same parent, same position), then the moved box goes under it.
+        order = (groupItems(old).get(moved.parent) || []).map(x => (x.id === id ? newParent : x.id));
+        list = old.map(i => {
+          if (i.id !== newParent) return i;
+          const { links: tl, ...tr } = i;
+          const tk = (tl || []).filter(l => l !== moved.parent);
+          return { ...tr, ...(tk.length ? { links: tk } : {}), parent: moved.parent, side: 'bottom' };
+        });
+      }
+      const m2 = list.find(i => i.id === id);
+      const { links: ls, ...rest } = m2;
       const keep = (ls || []).filter(l => l !== newParent);
-      return [...old.filter(i => i.id !== id), { ...rest, ...(keep.length ? { links: keep } : {}), parent: newParent, side: 'bottom' }];
+      const out = [...list.filter(i => i.id !== id), { ...rest, ...(keep.length ? { links: keep } : {}), parent: newParent, side: 'bottom' }];
+      return order ? setSiblingOrder(out, order) : out;
     });
     setMoving(null); setSelected(id);
     intent.current = Date.now();
@@ -1192,7 +1292,7 @@ export default function App() {
 
   const pick = id => {
     if (linking) { toggleLink(id); return; }
-    if (moving) { if (!descendants(items, moving).has(id)) reparent(moving, id); return; }
+    if (moving) { if (id === moving) setMoving(null); else reparent(moving, id); return; } // any box, any level (even one inside the moved branch)
     setSelected(id);
   };
 
@@ -1246,7 +1346,6 @@ export default function App() {
 
   const positions = useMemo(() => layout(items, heights), [items, heights]);
   const order = useMemo(() => items.filter(i => positions[i.id]).sort((a, b) => positions[a.id].y - positions[b.id].y).map(i => i.id), [items, positions]);
-  const invalid = moving ? descendants(items, moving) : null;
 
   const choose = id => { setSelected(id); setTimeout(() => keepVisible(id), 30); };
   const go = (d, wrap) => {
@@ -1299,7 +1398,8 @@ export default function App() {
       return;
     }
     if (k === 'Escape') {
-      if (syncOpen) setSyncOpen(false);
+      if (confirmDel) setConfirmDel(null);
+      else if (syncOpen) setSyncOpen(false);
       else if (linking) setLinking(null);
       else if (moving) setMoving(null);
       else if (pageMenu) setPageMenu(false);
@@ -1377,7 +1477,7 @@ export default function App() {
     const sib = sibs.get(i.parent) || [];
     const k = sib.findIndex(x => x.id === i.id);
     const flags = { top: i.parent === null, selected: selected === i.id,
-      dim: !!(invalid && invalid.has(i.id)) || (!!linking && linking === i.id), moving: !!moving || !!linking,
+      dim: !!linking && linking === i.id, moving: !!moving || !!linking,
       linkTo: !!(linkingItem && (linkingItem.links || []).includes(i.id)), nLinks: (i.links || []).length,
       fold: i.fold === undefined ? fold : i.fold,
       canUp: k > 0 || canHop(i), canDown: (k >= 0 && k < sib.length - 1) || canHop(i),
@@ -1453,6 +1553,13 @@ export default function App() {
       .pagemenu .menulabel{font-size:11px;color:var(--ink3);align-self:center;padding:0 4px}
       .pagemenu .tab.map{display:block;max-width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:22px;text-align:center}
       .pagemenu .tab.map.on{color:var(--ink2)}
+      .pagemenu .tab.over,.mapchip.over{box-shadow:inset 0 0 0 1.5px var(--blue);background:rgba(35,131,226,.08)}
+      .mapchip{display:inline-flex;align-items:center;border-radius:6px}
+      .mapchip .x{display:none;width:16px;height:22px;margin-left:-4px;border:0;background:transparent;color:rgba(55,53,47,.4);cursor:pointer;font-size:13px;line-height:1;padding:0}
+      .mapchip:hover .x{display:block}
+      .mapchip .x:hover{color:#eb5757}
+      .syncbox.confirm .danger{border-color:rgba(235,87,87,.5);color:#eb5757}
+      .syncbox.confirm .danger:hover{background:rgba(235,87,87,.1)!important}
       .pagemenu .tab.syncchip{margin-left:auto;color:rgba(55,53,47,.55)}
       .tabinput.wide{width:130px}
       .syncbox{position:absolute;left:8px;right:8px;bottom:44px;z-index:35;background:#fff;border-radius:10px;padding:10px 12px;font-size:12px;line-height:1.4;color:var(--ink);box-shadow:rgba(15,15,15,.05) 0 0 0 1px,rgba(15,15,15,.1) 0 3px 6px,rgba(15,15,15,.2) 0 9px 24px}
@@ -1617,7 +1724,11 @@ export default function App() {
         ? <input key={p.id} className="tabinput" autoFocus maxLength={14} value={draft}
             onChange={e => setDraft(e.target.value)} onBlur={() => finishRename(p.id)}
             onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }} />
-        : <button key={p.id} className={'tab' + (p.id === current ? ' on' : '')} title="Open page (double-click to rename)"
+        : <button key={p.id} className={'tab' + (p.id === current ? ' on' : '') + (dropKey === 'p:' + p.id ? ' over' : '')} title="Open page (double-click to rename, drag to reorder or onto a map)"
+            draggable onDragStart={e => { dnd.current = { kind: 'page', id: p.id }; e.dataTransfer.effectAllowed = 'move'; try { e.dataTransfer.setData('text/plain', 'page'); } catch {} }}
+            onDragOver={e => { if (!dnd.current || dnd.current.kind !== 'page') return; e.preventDefault(); if (dropKey !== 'p:' + p.id) setDropKey('p:' + p.id); }}
+            onDrop={e => { e.preventDefault(); if (dnd.current && dnd.current.kind === 'page') reorderPage(dnd.current.id, p.id); dnd.current = null; setDropKey(null); }}
+            onDragEnd={() => { dnd.current = null; setDropKey(null); }}
             onClick={() => { switchPage(p.id); clearTimeout(menuTimer.current); menuTimer.current = setTimeout(() => setPageMenu(false), 320); }}
             onDoubleClick={() => { clearTimeout(menuTimer.current); setRenaming(p.id); setDraft(labelOf(p, idx)); }}>
             {labelOf(p, idx)}
@@ -1625,14 +1736,27 @@ export default function App() {
       {pages.length > 1 && <button className="tab closepage" title="Close the current page (you can undo with Ctrl+Z)" onClick={() => deletePage(current)}>× Close this page</button>}
       <div className="menusep" />
       <span className="menulabel">Maps</span>
-      {maps.map(mp => mp.m === MAP
-        ? (renamingMap
-          ? <input key={'m' + mp.m} className="tabinput wide" autoFocus maxLength={40} value={draftMap} onChange={e => setDraftMap(e.target.value)} onBlur={finishMapRename}
-              onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }} />
-          : <button key={'m' + mp.m} className="tab map on" title="This map (double-click to rename)" onDoubleClick={() => { setRenamingMap(true); setDraftMap(mp.title); }}>{mp.title}</button>)
-        : <button key={'m' + mp.m} className="tab map" title={'Open this map: ' + mp.title} onClick={() => goMap(mp.m)}>{mp.title}</button>)}
+      {maps.map(mp => <span key={'m' + mp.m} className={'mapchip' + (dropKey === 'm:' + mp.m ? ' over' : '')} draggable={!(renamingMap && mp.m === MAP)}
+          onDragStart={e => { dnd.current = { kind: 'map', m: mp.m }; e.dataTransfer.effectAllowed = 'move'; try { e.dataTransfer.setData('text/plain', 'map'); } catch {} }}
+          onDragOver={e => { const d = dnd.current; if (!d || (d.kind === 'map' ? d.m === mp.m : mp.m === MAP)) return; e.preventDefault(); if (dropKey !== 'm:' + mp.m) setDropKey('m:' + mp.m); }}
+          onDrop={e => { e.preventDefault(); const d = dnd.current; if (d && d.kind === 'map') reorderMaps(d.m, mp.m); else if (d && d.kind === 'page') movePageToMap(d.id, mp.m); dnd.current = null; setDropKey(null); }}
+          onDragEnd={() => { dnd.current = null; setDropKey(null); }}>
+          {mp.m === MAP && renamingMap
+            ? <input className="tabinput wide" autoFocus maxLength={40} value={draftMap} onChange={e => setDraftMap(e.target.value)} onBlur={finishMapRename}
+                onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }} />
+            : mp.m === MAP
+              ? <button className="tab map on" title="This map (double-click to rename, drag to reorder)" onDoubleClick={() => { setRenamingMap(true); setDraftMap(mp.title); }}>{mp.title}</button>
+              : <button className="tab map" title={'Open this map: ' + mp.title + ' (drag to reorder; drop a page on it to move the page there)'} onClick={() => goMap(mp.m)}>{mp.title}</button>}
+          <button className="x" title="Delete this map and its pages…" onClick={e => { e.stopPropagation(); askDeleteMap(mp.m); }}>×</button>
+        </span>)}
       <button className="tab" title="Start a new empty map" onClick={newMap}>+ New map</button>
       <button className="tab syncchip" title="Sync between computers, export, import" onClick={() => { setPageMenu(false); setSyncOpen(true); }}>☁ {syncState === 'off' ? 'Sync off' : syncState === 'busy' ? 'Syncing…' : syncState === 'ok' ? 'Synced' : syncState === 'nosrv' ? 'Server not set up' : 'Sync error'}</button>
+    </div>}
+    {notice && <div className="undotoast"><span>{notice}</span></div>}
+    {confirmDel && <div className="syncbox confirm">
+      <div className="st">Delete the map “{confirmDel.title}”{confirmDel.count ? ' and its ' + confirmDel.count + ' page' + (confirmDel.count > 1 ? 's' : '') : ''}?</div>
+      <div className="sub">All its boxes disappear here{getCode() ? ' and on every computer that uses your sync code' : ''}. This cannot be undone from the app.</div>
+      <div className="line"><button className="danger" onClick={doDeleteMap}>Delete map</button><button onClick={() => setConfirmDel(null)}>Cancel</button></div>
     </div>}
     {syncOpen && <div className="syncbox">
       <div className="st">Sync between computers: <b>{syncState === 'off' ? 'off' : syncState === 'busy' ? 'syncing…' : syncState === 'ok' ? 'on, up to date' : syncState === 'nosrv' ? 'the online storage is not set up yet (see Blueprint)' : 'cannot reach the server (offline?)'}</b></div>
@@ -1663,7 +1787,7 @@ export default function App() {
         <span className="hint">Click a box to connect / disconnect it</span>
         <button onClick={() => setLinking(null)}>Done</button>
       </> : moving ? <>
-        <span className="hint">Click the new parent box</span>
+        <span className="hint">Click the new parent box (any box, any level)</span>
         <button onClick={() => reparent(moving, null)}>Main level</button>
         <button onClick={() => setMoving(null)}>Cancel</button>
       </> : <>
