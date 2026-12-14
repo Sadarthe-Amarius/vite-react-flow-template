@@ -1,4 +1,4 @@
-// BranchLab sync (v1.4): stores every map of one person in Upstash Redis, under a private sync code.
+// BranchLab sync (v1.9: delete action with a tombstone, rank of the map): stores every map of one person in Upstash Redis, under a private sync code.
 // Needs the two variables that the Upstash Redis integration adds to the Vercel project (KV_REST_API_URL and KV_REST_API_TOKEN,
 // or UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN). Nothing else to install.
 import { createHash } from 'node:crypto';
@@ -34,13 +34,16 @@ export default async function handler(req, res) {
       const maps = [];
       for (let i = 0; i + 1 < (flat || []).length; i += 2) {
         let v = {}; try { v = JSON.parse(flat[i + 1]); } catch {}
-        maps.push({ m: flat[i] === '_default' ? '' : flat[i], title: v.title || '', ts: v.ts || 0 });
+        maps.push({ m: flat[i] === '_default' ? '' : flat[i], title: v.title || '', ts: v.ts || 0, rank: typeof v.rank === 'number' ? v.rank : null, deleted: !!v.deleted });
       }
       return res.status(200).json({ maps });
     }
     if (b.action === 'get') {
-      const [raw] = await run([['GET', key]]);
-      if (!raw) return res.status(200).json({ found: false });
+      const [raw, entry] = await run([['GET', key], ['HGET', idx, name]]);
+      if (!raw) {
+        let e = {}; try { e = JSON.parse(entry); } catch {}
+        return res.status(200).json(e && e.deleted ? { found: false, deleted: true, ts: e.ts || 0 } : { found: false });
+      }
       const v = JSON.parse(raw);
       return res.status(200).json({ found: true, store: v.store, ts: v.ts || 0 });
     }
@@ -49,9 +52,16 @@ export default async function handler(req, res) {
       if (!b.store || !Array.isArray(b.store.pages)) return res.status(400).json({ error: 'bad store' });
       const value = JSON.stringify({ store: b.store, ts });
       if (value.length > MAX) return res.status(413).json({ error: 'map too big' });
-      const [raw] = await run([['GET', key]]);
+      const [raw, entry] = await run([['GET', key], ['HGET', idx, name]]);
       if (raw) { const cur = JSON.parse(raw); if ((cur.ts || 0) > ts) return res.status(200).json({ ok: false, stale: true, remote: { store: cur.store, ts: cur.ts } }); }
-      await run([['SET', key, value], ['HSET', idx, name, JSON.stringify({ title: String(b.title || '').slice(0, 80), ts })]]);
+      else { let e = {}; try { e = JSON.parse(entry); } catch {} if (e && e.deleted && ts <= (e.ts || 0)) return res.status(200).json({ ok: false, stale: true, deleted: true }); }
+      const rank = typeof b.store.rank === 'number' ? b.store.rank : null;
+      await run([['SET', key, value], ['HSET', idx, name, JSON.stringify({ title: String(b.title || '').slice(0, 80), ts, rank })]]);
+      return res.status(200).json({ ok: true });
+    }
+    if (b.action === 'delete') { // the map is removed, a tombstone stays so that other computers delete their copy instead of sending it back
+      const ts = +b.ts || Date.now();
+      await run([['DEL', key], ['HSET', idx, name, JSON.stringify({ title: '', ts, deleted: true })]]);
       return res.status(200).json({ ok: true });
     }
     return res.status(400).json({ error: 'unknown action' });
