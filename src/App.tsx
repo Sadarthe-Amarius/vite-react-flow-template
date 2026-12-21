@@ -1,6 +1,6 @@
 // @ts-nocheck
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-// BranchLab v1.9
+// BranchLab v1.10
 import { flushSync } from 'react-dom';
 import { ReactFlow, Background, Controls, Handle, Position } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
@@ -10,7 +10,7 @@ const OLD_KEY = 'branchlab-notion-v2'; // single-page storage of earlier version
 // Without ?m the default map is used, exactly as before, so nothing already saved is touched.
 const MAP = (() => { try { return (new URLSearchParams(window.location.search).get('m') || '').replace(/[^\w-]/g, '').slice(0, 64); } catch { return ''; } })();
 const KEY = MAP ? 'branchlab-pages-v1:' + MAP : 'branchlab-pages-v1';
-const VERSION = '1.9';
+const VERSION = '1.10';
 const FOLD_KEY = 'branchlab-fold';
 // ---------- Maps and sync (v1.4) ----------
 // Every map is one localStorage entry. With a sync code every map is also kept online (api/sync.mjs, Upstash Redis) so every computer sees them.
@@ -300,11 +300,12 @@ function Branch({ id, data }) {
       }
       const nr = rows.slice();
       nr[i] = { ...cur, t: ta.value.slice(0, s) };
-      nr.splice(i + 1, 0, { b: !e.shiftKey, t: ta.value.slice(en), f: cur.f, lv: cur.b && !e.shiftKey ? lvs[i] : 0 });
+      nr.splice(i + 1, 0, { b: cur.b && !e.shiftKey, t: ta.value.slice(en), f: cur.f, lv: cur.b && !e.shiftKey ? lvs[i] : 0 }); // a new line only gets a bullet when the line you press Enter on has one
       edit(nr, i + 1, 0);
     } else if (k === 'Backspace' && s === 0 && en === 0 && plain) {
       if (cur.b) { e.preventDefault(); const nr = lvs[i] > 0 ? shiftLevels(rows, [i], -1).rows : rows.map((r, j) => (j === i ? { ...cur, b: false, lv: 0 } : r)); edit(nr, i, 0); } // first outdent, then drop the bullet
-      else if (i > 1 && isHr(rows[i - 1], i - 1)) { e.preventDefault(); const nr = rows.slice(); nr.splice(i - 1, 1); edit(nr, i - 1, 0); } // the divider above goes first
+      else if (i > 1 && isHr(rows[i - 1], i - 1) && cur.t === '') { e.preventDefault(); const nr = rows.slice(); nr.splice(i, 1); edit(nr, i - 1, rows[i - 1].t.length); } // empty line under a divider: only the empty line goes, the divider stays
+      else if (i > 1 && isHr(rows[i - 1], i - 1)) { e.preventDefault(); const nr = rows.slice(); nr.splice(i - 1, 1); edit(nr, i - 1, 0); } // a line with text: the divider above goes first
       else if (i > 0) { e.preventDefault(); const nr = rows.slice(); const p = rows[i - 1]; nr[i - 1] = { ...p, t: p.t + cur.t }; nr.splice(i, 1); edit(nr, i - 1, p.t.length); }
     } else if (k === 'Delete' && s === ta.value.length && en === s && i < rows.length - 1 && plain && isHr(rows[i + 1], i + 1)) {
       e.preventDefault(); const nr = rows.slice(); nr.splice(i + 1, 1); edit(nr, i, s); // the divider below is removed, not merged into the text
@@ -1555,7 +1556,7 @@ export default function App() {
       .pagemenu .tab.map.on{color:var(--ink2)}
       .pagemenu .tab.over,.mapchip.over{box-shadow:inset 0 0 0 1.5px var(--blue);background:rgba(35,131,226,.08)}
       .mapchip{display:inline-flex;align-items:center;border-radius:6px}
-      .mapchip .x{display:none;width:16px;height:22px;margin-left:-4px;border:0;background:transparent;color:rgba(55,53,47,.4);cursor:pointer;font-size:13px;line-height:1;padding:0}
+      .mapchip .x{display:none;width:16px;height:22px;margin-left:4px;border:0;background:transparent;color:rgba(55,53,47,.4);cursor:pointer;font-size:13px;line-height:1;padding:0}
       .mapchip:hover .x{display:block}
       .mapchip .x:hover{color:#eb5757}
       .syncbox.confirm .danger{border-color:rgba(235,87,87,.5);color:#eb5757}
@@ -1687,7 +1688,7 @@ export default function App() {
         <div><b>A or +</b>add a sub-branch (it goes first)</div>
         <div><b>S</b>add a box at the same level</div>
         <div><b>Enter or E</b>write in the box</div>
-        <div><b>Enter (writing)</b>new bullet point (Shift+Enter: new line without bullet)</div>
+        <div><b>Enter (writing)</b>new line, with a bullet only if the current line has one (Shift+Enter: never a bullet)</div>
         <div><b>- or * + space</b>turn a line into a bullet point</div>
         <div><b>Esc</b>stop writing / unselect lines / unselect the box (click on empty space does the same)</div>
         <div><b>Ctrl+A</b>select the line's text, again: select all lines of the box</div>
