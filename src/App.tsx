@@ -1,6 +1,6 @@
 // @ts-nocheck
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-// BranchLab v1.12
+// BranchLab v1.13
 import { flushSync } from 'react-dom';
 import { ReactFlow, Background, Controls, Handle, Position } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
@@ -10,7 +10,7 @@ const OLD_KEY = 'branchlab-notion-v2'; // single-page storage of earlier version
 // Without ?m the default map is used, exactly as before, so nothing already saved is touched.
 const MAP = (() => { try { return (new URLSearchParams(window.location.search).get('m') || '').replace(/[^\w-]/g, '').slice(0, 64); } catch { return ''; } })();
 const KEY = MAP ? 'branchlab-pages-v1:' + MAP : 'branchlab-pages-v1';
-const VERSION = '1.12';
+const VERSION = '1.13';
 const FOLD_KEY = 'branchlab-fold';
 // ---------- Maps and sync (v1.4) ----------
 // Every map is one localStorage entry. With a sync code every map is also kept online (api/sync.mjs, Upstash Redis) so every computer sees them.
@@ -805,13 +805,13 @@ export default function App() {
     } else { refreshMaps(); setNotice('Map deleted.'); }
   };
   // Pages: put one before another, or into another map
-  const reorderPage = (id, toId) => {
+  const reorderPage = (id, toId, after) => {
     if (id === toId) return;
     commit();
     setStore(s => {
       const arr = s.pages.slice(), a = arr.findIndex(p => p.id === id), b = arr.findIndex(p => p.id === toId);
       if (a < 0 || b < 0) return s;
-      const [x] = arr.splice(a, 1); arr.splice(b, 0, x);
+      const [x] = arr.splice(a, 1); const nb = arr.findIndex(p => p.id === toId); arr.splice(nb + (after ? 1 : 0), 0, x);
       return { ...s, pages: arr };
     });
   };
@@ -831,10 +831,12 @@ export default function App() {
     setNotice('Page moved to “' + (mp ? mp.title : 'the map') + '”.');
   };
   // Maps: the order is saved as a rank inside each map (so it is the same on every computer)
-  const reorderMaps = (from, to) => {
+  const reorderMaps = (from, to, after) => {
     const list = maps.map(x => x.m), a = list.indexOf(from), b = list.indexOf(to);
     if (a < 0 || b < 0 || a === b) return;
-    list.splice(a, 1); list.splice(b, 0, from);
+    const before = list.join();
+    list.splice(a, 1); list.splice(list.indexOf(to) + (after ? 1 : 0), 0, from);
+    if (list.join() === before) return;
     const ranked = list.map((m, i) => ({ ...maps.find(x => x.m === m), rank: i }));
     for (const x of ranked) {
       const before = maps.find(y => y.m === x.m);
@@ -1565,12 +1567,10 @@ export default function App() {
       .pagemenu .menulabel{font-size:11px;color:var(--ink3);align-self:center;padding:0 4px}
       .pagemenu .tab.map{display:block;max-width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:22px;text-align:center}
       .pagemenu .tab.map.on{color:var(--ink2)}
+      .pagemenu .tab.over-l,.mapchip.over-l{box-shadow:inset 2.5px 0 0 var(--blue)}
+      .pagemenu .tab.over-r,.mapchip.over-r{box-shadow:inset -2.5px 0 0 var(--blue)}
       .pagemenu .tab.over,.mapchip.over{box-shadow:inset 0 0 0 1.5px var(--blue);background:rgba(35,131,226,.08)}
       .mapchip{display:inline-flex;align-items:center;border-radius:6px}
-      .pagemenu .mv{min-width:18px;padding:0 4px;color:rgba(55,53,47,.55);font-size:14px;line-height:20px}
-      .mapchip .mv{height:22px;width:16px;border:0;background:transparent;color:rgba(55,53,47,.55);cursor:pointer;font-size:14px;padding:0}
-      .pagemenu .mv:disabled,.mapchip .mv:disabled{opacity:.25;cursor:default}
-      .mapchip .mv:hover:not(:disabled){color:var(--ink)}
       .mapchip .x{display:none;width:14px;height:22px;margin-left:0;border:0;background:transparent;color:rgba(55,53,47,.4);cursor:pointer;font-size:13px;line-height:1;padding:0}
       .mapchip:hover .x{display:block}
       .mapchip .x:hover{color:#eb5757}
@@ -1743,26 +1743,22 @@ export default function App() {
         ? <input key={p.id} className="tabinput" autoFocus maxLength={14} value={draft}
             onChange={e => setDraft(e.target.value)} onBlur={() => finishRename(p.id)}
             onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }} />
-        : <button key={p.id} className={'tab' + (p.id === current ? ' on' : '') + (dropKey === 'p:' + p.id ? ' over' : '')} title="Open page (double-click to rename, drag to reorder or onto a map)"
+        : <button key={p.id} className={'tab' + (p.id === current ? ' on' : '') + (dropKey === 'p:' + p.id + ':l' ? ' over-l' : dropKey === 'p:' + p.id + ':r' ? ' over-r' : '')} title="Open page (double-click to rename; drag it where you want, or onto a map)"
             draggable onDragStart={e => { dnd.current = { kind: 'page', id: p.id }; e.dataTransfer.effectAllowed = 'move'; try { e.dataTransfer.setData('text/plain', 'page'); } catch {} }}
-            onDragOver={e => { if (!dnd.current || dnd.current.kind !== 'page') return; e.preventDefault(); if (dropKey !== 'p:' + p.id) setDropKey('p:' + p.id); }}
-            onDrop={e => { e.preventDefault(); if (dnd.current && dnd.current.kind === 'page') reorderPage(dnd.current.id, p.id); dnd.current = null; setDropKey(null); }}
+            onDragOver={e => { if (!dnd.current || dnd.current.kind !== 'page') return; e.preventDefault(); const r = e.currentTarget.getBoundingClientRect(), k = 'p:' + p.id + (e.clientX > r.left + r.width / 2 ? ':r' : ':l'); if (dropKey !== k) setDropKey(k); }}
+            onDrop={e => { e.preventDefault(); if (dnd.current && dnd.current.kind === 'page') reorderPage(dnd.current.id, p.id, e.clientX > e.currentTarget.getBoundingClientRect().left + e.currentTarget.getBoundingClientRect().width / 2); dnd.current = null; setDropKey(null); }}
             onDragEnd={() => { dnd.current = null; setDropKey(null); }}
             onClick={() => { switchPage(p.id); clearTimeout(menuTimer.current); menuTimer.current = setTimeout(() => setPageMenu(false), 320); }}
             onDoubleClick={() => { clearTimeout(menuTimer.current); setRenaming(p.id); setDraft(labelOf(p, idx)); }}>
             {labelOf(p, idx)}
           </button>)}
-      {pages.length > 1 && (() => { const k = pages.findIndex(p => p.id === current); return <>
-        <button className="tab mv" title="Move the current page earlier" disabled={k <= 0} onClick={() => reorderPage(current, pages[k - 1].id)}>‹</button>
-        <button className="tab mv" title="Move the current page later" disabled={k < 0 || k >= pages.length - 1} onClick={() => reorderPage(current, pages[k + 1].id)}>›</button>
-      </>; })()}
       {pages.length > 1 && <button className="tab closepage" title="Close the current page (you can undo with Ctrl+Z)" onClick={() => deletePage(current)}>× Close this page</button>}
       <div className="menusep" />
       <span className="menulabel">Maps</span>
-      {maps.map(mp => <span key={'m' + mp.m} className={'mapchip' + (dropKey === 'm:' + mp.m ? ' over' : '')} draggable={!(renamingMap && mp.m === MAP)}
+      {maps.map(mp => <span key={'m' + mp.m} className={'mapchip' + (dropKey === 'm:' + mp.m ? ' over' : dropKey === 'm:' + mp.m + ':l' ? ' over-l' : dropKey === 'm:' + mp.m + ':r' ? ' over-r' : '')} draggable={!(renamingMap && mp.m === MAP)}
           onDragStart={e => { dnd.current = { kind: 'map', m: mp.m }; e.dataTransfer.effectAllowed = 'move'; try { e.dataTransfer.setData('text/plain', 'map'); } catch {} }}
-          onDragOver={e => { const d = dnd.current; if (!d || (d.kind === 'map' ? d.m === mp.m : mp.m === MAP)) return; e.preventDefault(); if (dropKey !== 'm:' + mp.m) setDropKey('m:' + mp.m); }}
-          onDrop={e => { e.preventDefault(); const d = dnd.current; if (d && d.kind === 'map') reorderMaps(d.m, mp.m); else if (d && d.kind === 'page') movePageToMap(d.id, mp.m); dnd.current = null; setDropKey(null); }}
+          onDragOver={e => { const d = dnd.current; if (!d || (d.kind === 'map' ? d.m === mp.m : mp.m === MAP)) return; e.preventDefault(); const r = e.currentTarget.getBoundingClientRect(), k = 'm:' + mp.m + (d.kind === 'map' ? (e.clientX > r.left + r.width / 2 ? ':r' : ':l') : ''); if (dropKey !== k) setDropKey(k); }}
+          onDrop={e => { e.preventDefault(); const d = dnd.current; if (d && d.kind === 'map') reorderMaps(d.m, mp.m, e.clientX > e.currentTarget.getBoundingClientRect().left + e.currentTarget.getBoundingClientRect().width / 2); else if (d && d.kind === 'page') movePageToMap(d.id, mp.m); dnd.current = null; setDropKey(null); }}
           onDragEnd={() => { dnd.current = null; setDropKey(null); }}>
           {mp.m === MAP && renamingMap
             ? <input className="tabinput wide" autoFocus maxLength={40} value={draftMap} onChange={e => setDraftMap(e.target.value)} onBlur={finishMapRename}
@@ -1771,10 +1767,6 @@ export default function App() {
               ? <button className="tab map on" title="This map (double-click to rename, drag to reorder)" onDoubleClick={() => { setRenamingMap(true); setDraftMap(mp.title); }}>{mp.title}</button>
               : <button className="tab map" title={'Open this map: ' + mp.title + ' (drag to reorder; drop a page on it to move the page there)'} onClick={() => goMap(mp.m)}>{mp.title}</button>}
           <button className="x" title="Delete this map and its pages…" onClick={e => { e.stopPropagation(); askDeleteMap(mp.m); }}>×</button>
-          {mp.m === MAP && !renamingMap && maps.length > 1 && (() => { const k = maps.findIndex(x => x.m === MAP); return <>
-            <button className="mv" title="Move this map earlier" disabled={k <= 0} onClick={e => { e.stopPropagation(); reorderMaps(MAP, maps[k - 1].m); }}>‹</button>
-            <button className="mv" title="Move this map later" disabled={k < 0 || k >= maps.length - 1} onClick={e => { e.stopPropagation(); reorderMaps(MAP, maps[k + 1].m); }}>›</button>
-          </>; })()}
         </span>)}
       <button className="tab" title="Start a new empty map" onClick={newMap}>+ New map</button>
       <button className="tab syncchip" title="Sync between computers, export, import" onClick={() => { setPageMenu(false); setSyncOpen(true); }}>☁ {syncState === 'off' ? 'Sync off' : syncState === 'busy' ? 'Syncing…' : syncState === 'ok' ? 'Synced' : syncState === 'nosrv' ? 'Server not set up' : 'Sync error'}</button>
