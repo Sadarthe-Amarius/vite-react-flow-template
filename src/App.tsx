@@ -1,6 +1,6 @@
 // @ts-nocheck
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-// BranchLab v1.11
+// BranchLab v1.12
 import { flushSync } from 'react-dom';
 import { ReactFlow, Background, Controls, Handle, Position } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
@@ -10,7 +10,7 @@ const OLD_KEY = 'branchlab-notion-v2'; // single-page storage of earlier version
 // Without ?m the default map is used, exactly as before, so nothing already saved is touched.
 const MAP = (() => { try { return (new URLSearchParams(window.location.search).get('m') || '').replace(/[^\w-]/g, '').slice(0, 64); } catch { return ''; } })();
 const KEY = MAP ? 'branchlab-pages-v1:' + MAP : 'branchlab-pages-v1';
-const VERSION = '1.11';
+const VERSION = '1.12';
 const FOLD_KEY = 'branchlab-fold';
 // ---------- Maps and sync (v1.4) ----------
 // Every map is one localStorage entry. With a sync code every map is also kept online (api/sync.mjs, Upstash Redis) so every computer sees them.
@@ -1567,7 +1567,11 @@ export default function App() {
       .pagemenu .tab.map.on{color:var(--ink2)}
       .pagemenu .tab.over,.mapchip.over{box-shadow:inset 0 0 0 1.5px var(--blue);background:rgba(35,131,226,.08)}
       .mapchip{display:inline-flex;align-items:center;border-radius:6px}
-      .mapchip .x{display:none;width:16px;height:22px;margin-left:4px;border:0;background:transparent;color:rgba(55,53,47,.4);cursor:pointer;font-size:13px;line-height:1;padding:0}
+      .pagemenu .mv{min-width:18px;padding:0 4px;color:rgba(55,53,47,.55);font-size:14px;line-height:20px}
+      .mapchip .mv{height:22px;width:16px;border:0;background:transparent;color:rgba(55,53,47,.55);cursor:pointer;font-size:14px;padding:0}
+      .pagemenu .mv:disabled,.mapchip .mv:disabled{opacity:.25;cursor:default}
+      .mapchip .mv:hover:not(:disabled){color:var(--ink)}
+      .mapchip .x{display:none;width:14px;height:22px;margin-left:0;border:0;background:transparent;color:rgba(55,53,47,.4);cursor:pointer;font-size:13px;line-height:1;padding:0}
       .mapchip:hover .x{display:block}
       .mapchip .x:hover{color:#eb5757}
       .syncbox.confirm .danger{border-color:rgba(235,87,87,.5);color:#eb5757}
@@ -1748,6 +1752,10 @@ export default function App() {
             onDoubleClick={() => { clearTimeout(menuTimer.current); setRenaming(p.id); setDraft(labelOf(p, idx)); }}>
             {labelOf(p, idx)}
           </button>)}
+      {pages.length > 1 && (() => { const k = pages.findIndex(p => p.id === current); return <>
+        <button className="tab mv" title="Move the current page earlier" disabled={k <= 0} onClick={() => reorderPage(current, pages[k - 1].id)}>‹</button>
+        <button className="tab mv" title="Move the current page later" disabled={k < 0 || k >= pages.length - 1} onClick={() => reorderPage(current, pages[k + 1].id)}>›</button>
+      </>; })()}
       {pages.length > 1 && <button className="tab closepage" title="Close the current page (you can undo with Ctrl+Z)" onClick={() => deletePage(current)}>× Close this page</button>}
       <div className="menusep" />
       <span className="menulabel">Maps</span>
@@ -1763,6 +1771,10 @@ export default function App() {
               ? <button className="tab map on" title="This map (double-click to rename, drag to reorder)" onDoubleClick={() => { setRenamingMap(true); setDraftMap(mp.title); }}>{mp.title}</button>
               : <button className="tab map" title={'Open this map: ' + mp.title + ' (drag to reorder; drop a page on it to move the page there)'} onClick={() => goMap(mp.m)}>{mp.title}</button>}
           <button className="x" title="Delete this map and its pages…" onClick={e => { e.stopPropagation(); askDeleteMap(mp.m); }}>×</button>
+          {mp.m === MAP && !renamingMap && maps.length > 1 && (() => { const k = maps.findIndex(x => x.m === MAP); return <>
+            <button className="mv" title="Move this map earlier" disabled={k <= 0} onClick={e => { e.stopPropagation(); reorderMaps(MAP, maps[k - 1].m); }}>‹</button>
+            <button className="mv" title="Move this map later" disabled={k < 0 || k >= maps.length - 1} onClick={e => { e.stopPropagation(); reorderMaps(MAP, maps[k + 1].m); }}>›</button>
+          </>; })()}
         </span>)}
       <button className="tab" title="Start a new empty map" onClick={newMap}>+ New map</button>
       <button className="tab syncchip" title="Sync between computers, export, import" onClick={() => { setPageMenu(false); setSyncOpen(true); }}>☁ {syncState === 'off' ? 'Sync off' : syncState === 'busy' ? 'Syncing…' : syncState === 'ok' ? 'Synced' : syncState === 'nosrv' ? 'Server not set up' : 'Sync error'}</button>
