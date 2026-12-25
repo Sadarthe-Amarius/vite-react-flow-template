@@ -1,6 +1,6 @@
 // @ts-nocheck
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-// BranchLab v1.10
+// BranchLab v1.11
 import { flushSync } from 'react-dom';
 import { ReactFlow, Background, Controls, Handle, Position } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
@@ -10,7 +10,7 @@ const OLD_KEY = 'branchlab-notion-v2'; // single-page storage of earlier version
 // Without ?m the default map is used, exactly as before, so nothing already saved is touched.
 const MAP = (() => { try { return (new URLSearchParams(window.location.search).get('m') || '').replace(/[^\w-]/g, '').slice(0, 64); } catch { return ''; } })();
 const KEY = MAP ? 'branchlab-pages-v1:' + MAP : 'branchlab-pages-v1';
-const VERSION = '1.10';
+const VERSION = '1.11';
 const FOLD_KEY = 'branchlab-fold';
 // ---------- Maps and sync (v1.4) ----------
 // Every map is one localStorage entry. With a sync code every map is also kept online (api/sync.mjs, Upstash Redis) so every computer sees them.
@@ -186,6 +186,7 @@ function Branch({ id, data }) {
   const last = useRef({ el: null, caret: null });
   const [clipped, setClipped] = useState(false);
   const [editing, setEditing] = useState(false);
+  const [textSel, setTextSel] = useState(null); // row index while some text is highlighted inside this box (shows the format bar)
   const [curRow, setCurRow] = useState(null); // line that has the text cursor (used to show which formats are on)
   const rows = useMemo(() => parseRows(data.text), [data.text]);
   const folded = !!data.fold && !editing; // clicking into a box always shows all of it while you write
@@ -341,7 +342,7 @@ function Branch({ id, data }) {
 
   const lvs = effLevels(rows);
   const dropCls = i => data.drop && data.drop.idx === i ? (data.drop.after ? ' drop-after' : ' drop-before') : '';
-  const cls = 'branch' + (data.top ? ' root' : '') + (data.selected ? ' selected' : '') + (data.dim ? ' dim' : '') + (data.linkTo ? ' linkto' : '');
+  const cls = 'branch' + (data.top ? ' root' : '') + (data.selected ? ' selected' : '') + (data.dim ? ' dim' : '') + (data.linkTo ? ' linkto' : '') + (data.bdrop ? ' dropto' : '');
   // Which formats are on for the lines a format button would change (selected lines, else the line you write in, else the whole box)
   const targetIdx = selSet.size ? Array.from(selSet) : (editing && curRow != null && curRow < rows.length) ? [curRow] : rows.map((_, i) => i);
   const fmtOn = flag => targetIdx.length > 0 && targetIdx.every(i => rows[i] && (rows[i].f || '').includes(flag));
@@ -358,8 +359,8 @@ function Branch({ id, data }) {
         if (box.current && box.current.contains(document.activeElement)) return;
         setEditing(false); setCurRow(null); data.endEdit();
       }, 80); }}
-    onDragOver={e => { if (!data.dragging()) return; e.preventDefault(); data.setDrop(id, rows.length - 1, true); }}
-    onDrop={e => { if (!data.dragging()) return; e.preventDefault(); data.rowDrop(id, rows.length - 1, true); }}>
+    onDragOver={e => { if (data.branchOver(id)) { e.preventDefault(); e.stopPropagation(); return; } if (!data.dragging()) return; e.preventDefault(); data.setDrop(id, rows.length - 1, true); }}
+    onDrop={e => { if (data.branchOver(id)) { e.preventDefault(); e.stopPropagation(); data.branchDrop(id); return; } if (!data.dragging()) return; e.preventDefault(); data.rowDrop(id, rows.length - 1, true); }}>
     <Handle type="target" position={Position.Left} style={{ opacity: 0, top: 24 }} />
     <div className={'clamp' + (clipped ? ' clipped' : '')} style={folded ? { maxHeight: MAXH, overflow: 'hidden' } : undefined}>
       <div ref={inner} className="rows">
@@ -385,19 +386,22 @@ function Branch({ id, data }) {
                 if (document.activeElement !== ta) { try { ta.setSelectionRange(ta.selectionEnd, ta.selectionEnd); } catch {} } // old highlighted text would start a text drag instead of a sweep
                 if (e.button === 0 && !e.shiftKey && !e.ctrlKey && !e.metaKey) data.textDown(id, i);
               }}
-              onSelect={e => { last.current.caret = [e.target.selectionStart, e.target.selectionEnd]; }}
+              onSelect={e => { last.current.caret = [e.target.selectionStart, e.target.selectionEnd]; const on = e.target.selectionStart !== e.target.selectionEnd; setTextSel(t => (on ? (t === i ? t : i) : (t === null ? t : null))); }}
+              onBlur={e => { if (!(e.relatedTarget && box.current && box.current.contains(e.relatedTarget))) setTextSel(null); }}
               onFocus={() => { data.select(id); setCurRow(i); }} />
           </div>;
         })}
       </div>
       {clipped && <span className="dots" title="Folded: click the box to see everything">…</span>}
     </div>
-    {data.selected && !data.moving && <div className="tools nodrag nopan">
+    {data.selected && !data.moving && textSel === null && !selSet.size && <div className="tools nodrag nopan">
       <button className="sq" title="Move up among its siblings (Shift+↑)" disabled={!data.canUp} onClick={e => { e.stopPropagation(); data.reorder(id, -1); }}>↑</button>
       <button className="sq" title="Move down among its siblings (Shift+↓)" disabled={!data.canDown} onClick={e => { e.stopPropagation(); data.reorder(id, 1); }}>↓</button>
       <button className="sq" title="Fold / unfold only this box (Shift+W)" onClick={e => { e.stopPropagation(); data.toggleBoxFold(id); }}>
         <svg width="11" height="11" viewBox="0 0 12 12" fill="none"><path d="M1.5 3h9M1.5 6h9M1.5 9h5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" /></svg>
       </button>
+      {id !== 'root' && <span className="grip" draggable title="Drag this onto another box to move the whole branch there"
+        onDragStart={e => { e.stopPropagation(); data.branchDragStart(id, e, box.current); }} onDragEnd={() => data.branchDragEnd()} onClick={e => e.stopPropagation()}>⠿</span>}
       {id !== 'root' && <button title="Change the parent of this branch (M)" onClick={e => { e.stopPropagation(); data.startMove(id); }}>Move</button>}
       {id !== 'root' && <button className={'sq' + (data.nLinks ? ' on' : '')} title={'Connect this box to one more parent (L)' + (data.nLinks ? ' - ' + data.nLinks + ' extra connection(s)' : '')}
         onClick={e => { e.stopPropagation(); data.startLink(id); }}>
@@ -408,19 +412,19 @@ function Branch({ id, data }) {
       {id !== 'root' && <button className="del" title="Delete this box: its sub-branches move up to its parent (Shift+click: delete them too)"
         onClick={e => { e.stopPropagation(); data.remove(id, e.shiftKey); }}>✕</button>}
     </div>}
-    {data.selected && !data.moving && <div className="fmt nodrag nopan" onMouseDown={e => e.preventDefault()}>
-      {fmtBtn('b', 'B', 'Bold (Ctrl+B)', 'fb')}
-      {fmtBtn('i', 'I', 'Italic (Ctrl+I)', 'fi')}
-      {fmtBtn('u', 'U', 'Underline (Ctrl+U)', 'fu')}
-      {fmtBtn('s', 'S', 'Strikethrough (Ctrl+Shift+X)', 'fs')}
-      <span className="sep" />
-      {fmtBtn('r', '', 'Red text', 'dot cr')}
-      {fmtBtn('o', '', 'Orange text', 'dot co')}
-      {fmtBtn('g', '', 'Green text', 'dot cg')}
-      {fmtBtn('l', '', 'Blue text', 'dot cl')}
-      <span className="sep" />
-      <button className="fm clr" title="Remove all formatting from these lines" onClick={e => { e.stopPropagation(); data.format('clear'); }}>Clear</button>
-    </div>}
+    {data.selected && !data.moving && (textSel !== null || selSet.size > 0) && (() => {
+      const ri = textSel !== null ? textSel : Math.min(...Array.from(selSet));
+      let top = -32;
+      try { const rowEl = box.current && box.current.querySelectorAll('.row')[ri]; if (rowEl) { const br = box.current.getBoundingClientRect(), rr = rowEl.getBoundingClientRect(); const sc = br.width / (box.current.offsetWidth || br.width) || 1; top = (rr.top - br.top) / sc - 32; } } catch {}
+      return <div className="fmt nodrag nopan" style={{ top }} onMouseDown={e => e.preventDefault()}>
+        {fmtBtn('b', 'B', 'Bold (Ctrl+B)', 'fb')}
+        {fmtBtn('i', 'I', 'Italic (Ctrl+I)', 'fi')}
+        {fmtBtn('u', 'U', 'Underline (Ctrl+U)', 'fu')}
+        {fmtBtn('s', 'S', 'Strikethrough (Ctrl+Shift+X)', 'fs')}
+        <span className="sep" />
+        <button className="fm clr" title="Remove all formatting from this line" onClick={e => { e.stopPropagation(); data.format('clear'); }}>Clear</button>
+      </div>;
+    })()}
     <button className="plus nodrag nopan" title="Add a sub-branch (A)"
       onClick={e => { e.stopPropagation(); data.add(id, 'bottom'); }}>+</button>
     <Handle type="source" position={Position.Bottom} style={{ opacity: 0, left: 22 }} />
@@ -554,6 +558,8 @@ export default function App() {
   const sweep = useRef(null); // line selection: press in a line's text, hold, and move over other lines of the same box
   const [sweeping, setSweeping] = useState(false);
   const dragging = useRef(false);
+  const bdrag = useRef(null); // branch being dragged by its grip
+  const [bdropId, setBdropId] = useState(null);
 
   useEffect(() => {
     const el = document.documentElement;
@@ -1109,6 +1115,10 @@ export default function App() {
       } else if (rowEl) e.dataTransfer.setDragImage(rowEl, 12, 10);
     } catch {}
   };
+  const branchDragStart = (id, e, el) => { bdrag.current = id; setSelected(id); try { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', 'branch'); if (el) e.dataTransfer.setDragImage(el, 12, 12); } catch {} };
+  const branchDragEnd = () => { bdrag.current = null; setBdropId(null); };
+  const branchOver = id => { if (!bdrag.current || bdrag.current === id) return false; setBdropId(b => (b === id ? b : id)); return true; };
+  const branchDrop = id => { const d = bdrag.current; bdrag.current = null; setBdropId(null); if (d && d !== id) reparent(d, id); };
   const dragEnd = () => { dragging.current = false; setDropAt(null); };
   const setDrop = (box, idx, after) => setDropAt(d => (d && d.box === box && d.idx === idx && d.after === after ? d : { box, idx, after }));
   // Moves the selected lines (they can come from several boxes) before / after one line of any box
@@ -1459,13 +1469,13 @@ export default function App() {
   // something about it really changed: this keeps React Flow from re-reading every box on every keystroke
   const api = useRef({});
   api.current = { startLink, format: applyFormat, edit: editRows, endEdit, add, addSibling, remove, startMove, reorder, pick, measure, followCaret, focusDone,
-    focusRow: fr, toggleBoxFold, paste, clearRows, textDown, rowDown, rowClick, rowEnter, rowDragStart, dragEnd, setDrop, rowDrop,
+    focusRow: fr, toggleBoxFold, paste, clearRows, textDown, rowDown, rowClick, rowEnter, rowDragStart, dragEnd, setDrop, rowDrop, branchDragStart, branchDragEnd, branchOver, branchDrop,
     dragging: () => dragging.current, lastIntent: () => intent.current, report: setDbg };
   const stable = useMemo(() => {
     const w = name => (...args) => api.current[name](...args);
     const out = { select: setSelected };
     ['startLink', 'format', 'edit', 'endEdit', 'add', 'addSibling', 'remove', 'startMove', 'reorder', 'pick', 'measure', 'followCaret', 'focusDone', 'focusRow',
-      'toggleBoxFold', 'paste', 'clearRows', 'textDown', 'rowDown', 'rowClick', 'rowEnter', 'rowDragStart', 'dragEnd', 'setDrop', 'rowDrop',
+      'toggleBoxFold', 'paste', 'clearRows', 'textDown', 'rowDown', 'rowClick', 'rowEnter', 'rowDragStart', 'dragEnd', 'setDrop', 'rowDrop', 'branchDragStart', 'branchDragEnd', 'branchOver', 'branchDrop',
       'dragging', 'lastIntent', 'report'].forEach(n => { out[n] = w(n); });
     return out;
   }, []);
@@ -1479,6 +1489,7 @@ export default function App() {
     const k = sib.findIndex(x => x.id === i.id);
     const flags = { top: i.parent === null, selected: selected === i.id,
       dim: !!linking && linking === i.id, moving: !!moving || !!linking,
+      bdrop: bdropId === i.id,
       linkTo: !!(linkingItem && (linkingItem.links || []).includes(i.id)), nLinks: (i.links || []).length,
       fold: i.fold === undefined ? fold : i.fold,
       canUp: k > 0 || canHop(i), canDown: (k >= 0 && k < sib.length - 1) || canHop(i),
@@ -1644,12 +1655,15 @@ export default function App() {
       .tools .sq.on{color:var(--blue)}
       .branch.linkto{border-style:dashed;border-color:var(--blue);box-shadow:0 0 0 1px var(--blue)}
       /* Text format: whole lines. The bar sits under the selected box. */
-      .fmt{position:absolute;left:0;top:calc(100% + 3px);z-index:5;display:flex;align-items:center;gap:1px;background:#fff;border:1px solid var(--line);border-radius:8px;padding:2px;box-shadow:rgba(15,15,15,.1) 0 2px 6px}
+      .fmt{position:absolute;left:0;top:-32px;z-index:6;display:flex;align-items:center;gap:1px;background:#fff;border:1px solid var(--line);border-radius:8px;padding:2px;box-shadow:rgba(15,15,15,.1) 0 2px 6px}
       .fmt .fm{min-width:22px;height:20px;padding:0 4px;border:0;border-radius:6px;background:transparent;color:var(--ink2);cursor:pointer;font-family:inherit;font-size:12px;line-height:1;display:flex;align-items:center;justify-content:center}
       .fmt .fm:hover{background:var(--hover)}
       .fmt .fm.on{background:var(--soft);color:var(--ink);box-shadow:inset 0 0 0 1px var(--line)}
       .fmt .fm.clr{font-size:11.5px;font-weight:500;padding:0 6px}
       .fmt .fm.fb{font-weight:800}.fmt .fm.fi{font-style:italic;font-family:Georgia,serif}.fmt .fm.fu{text-decoration:underline}.fmt .fm.fs{text-decoration:line-through}
+      .tools .grip{display:flex;align-items:center;justify-content:center;width:18px;height:20px;border-radius:6px;color:var(--ink3);cursor:grab;font-size:14px;line-height:1;user-select:none}
+      .tools .grip:hover{background:var(--hover);color:var(--ink)}
+      .branch.dropto{border-color:#d9730d!important;box-shadow:0 0 0 2px rgba(217,115,13,.35)!important}
       .fmt .sep{width:1px;height:12px;background:var(--line);margin:0 2px}
       .fmt .dot::before{content:'';width:10px;height:10px;border-radius:50%;background:currentColor;display:block}
       .fmt .cr{color:#e03e3e}.fmt .co{color:#d9730d}.fmt .cg{color:#0f7b6c}.fmt .cl{color:#2383e2}
